@@ -146,8 +146,7 @@ def _clone_tree(repo: str, commit: str) -> dict[str, bytes]:
             done = subprocess.run(argv, cwd=root, capture_output=True, text=True)  # noqa: S603
             if done.returncode != 0:
                 raise PhaseError(
-                    f"{' '.join(argv[:2])} failed for {repo}@{commit[:12]}: "
-                    f"{done.stderr.strip()}"
+                    f"{' '.join(argv[:2])} failed for {repo}@{commit[:12]}: {done.stderr.strip()}"
                 )
         shutil.rmtree(root / ".git", ignore_errors=True)
         return read_tree(root)

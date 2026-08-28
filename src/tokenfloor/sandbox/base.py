@@ -179,20 +179,17 @@ class Sandbox(ABC):
         """Read the working tree back out."""
 
     @abstractmethod
-    def read_file(self, relative: str) -> bytes:
-        ...
+    def read_file(self, relative: str) -> bytes: ...
 
     @abstractmethod
-    def write_file(self, relative: str, data: bytes) -> None:
-        ...
+    def write_file(self, relative: str, data: bytes) -> None: ...
 
     @abstractmethod
     def remove(self, relative: str) -> None:
         """Delete a file. Missing is not an error -- the outcome is the same."""
 
     @abstractmethod
-    def list_files(self, subdir: str = "") -> list[str]:
-        ...
+    def list_files(self, subdir: str = "") -> list[str]: ...
 
     # -- execution -------------------------------------------------------
 

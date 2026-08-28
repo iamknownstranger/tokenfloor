@@ -76,15 +76,11 @@ class OllamaClient(ModelClient):
 
         started = time.monotonic()
         try:
-            response = self._client.post(
-                f"{self.host}/api/chat", json=payload, timeout=timeout
-            )
+            response = self._client.post(f"{self.host}/api/chat", json=payload, timeout=timeout)
         except httpx.HTTPError as exc:
             raise ModelError(f"ollama at {self.host} did not answer: {exc}") from exc
         if response.status_code != 200:
-            raise ModelError(
-                f"ollama returned {response.status_code}: {response.text[:400]}"
-            )
+            raise ModelError(f"ollama returned {response.status_code}: {response.text[:400]}")
         try:
             body = response.json()
         except json.JSONDecodeError as exc:

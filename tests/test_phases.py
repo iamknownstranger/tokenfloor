@@ -77,13 +77,15 @@ def test_a_benchmark_source_says_it_is_not_wired_up_yet():
 def test_prepare_captures_the_tree_after_setup(task, box):
     prepared = prepare(task, box)
     assert prepared.tree == source_tree(task)
-    assert prepared.base is None, "no setup means nothing to freeze outside the tree"
+    assert prepared.base is None, (
+        "the local backend installs onto the host, so it has nothing to freeze"
+    )
 
 
 def test_a_failing_setup_command_aborts_loudly(task, box):
-    broken = task.model_copy(update={"environment": task.environment.model_copy(
-        update={"setup": ["exit 7"]}
-    )})
+    broken = task.model_copy(
+        update={"environment": task.environment.model_copy(update={"setup": ["exit 7"]})}
+    )
     with pytest.raises(PhaseError, match="setup failed"):
         prepare(broken, box)
 

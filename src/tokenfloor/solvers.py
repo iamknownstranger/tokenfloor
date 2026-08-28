@@ -49,8 +49,7 @@ class GoldenSolver:
         patch = task.golden_patch_text()
         if not patch:
             raise SpecError(
-                f"task {task.id} has no golden patch, so the golden solver has "
-                "nothing to apply"
+                f"task {task.id} has no golden patch, so the golden solver has nothing to apply"
             )
         before = sandbox.get_tree()
         changeset = apply_unified_diff(before, patch)

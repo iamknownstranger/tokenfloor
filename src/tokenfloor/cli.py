@@ -47,9 +47,14 @@ def validate(
         False, help="Also run each task's baseline gate. Slower, and the real check."
     ),
     sandbox: str = typer.Option("local", help="Backend to run the gate in."),
+    ids: bool = typer.Option(False, help="Print matching task ids, one per line, and stop."),
 ) -> None:
     """Check the task files load, and optionally that they are solvable as specified."""
     selected = _load_tasks(tasks, tier)
+    if ids:
+        for task in selected:
+            print(task.id)
+        return
 
     table = Table("task", "tier", "f2p", "p2p", "patch", "gate")
     failures = 0
@@ -93,6 +98,10 @@ def grid(
     tasks: Path = typer.Option(TASKS, help="Directory of task files."),
     tier: int | None = typer.Option(None, help="Only this tier."),
     out: Path | None = typer.Option(None, help="Write the matrix JSON here."),
+    sample: int | None = typer.Option(
+        None,
+        help="Keep only the first N cells. For a dry run -- the report will be partial.",
+    ),
 ) -> None:
     """Expand the grid into a GitHub Actions matrix, or explain why it is too big."""
     selected = _load_tasks(tasks, tier)
@@ -101,6 +110,15 @@ def grid(
     except GridError as exc:
         errors.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
+
+    if sample is not None and sample < len(matrix["include"]):
+        # Truncation is fine when it is asked for by name and announced; what
+        # the expander refuses to do is truncate on its own.
+        errors.print(
+            f"[yellow]sampling {sample} of {len(matrix['include'])} cells; "
+            "this report will be partial[/yellow]"
+        )
+        matrix = {"include": matrix["include"][:sample]}
 
     payload = json.dumps(matrix)
     if out:
@@ -125,9 +143,7 @@ def models(
 def run(
     task_id: str = typer.Option(..., "--task", help="Task id."),
     tasks: Path = typer.Option(TASKS, help="Directory of task files."),
-    values: str | None = typer.Option(
-        None, help="Axis values as JSON. Overrides --config."
-    ),
+    values: str | None = typer.Option(None, help="Axis values as JSON. Overrides --config."),
     config: str | None = typer.Option(
         None, help="Configuration name from the grid, if --values is not given."
     ),
@@ -153,16 +169,12 @@ def run(
         if not model:
             errors.print("[red]the agent solver needs a 'model' value[/red]")
             raise typer.Exit(2)
-        attempt = ToolAgent(
-            OllamaClient(str(model), host=ollama_host), _agent_config(chosen)
-        )
+        attempt = ToolAgent(OllamaClient(str(model), host=ollama_host), _agent_config(chosen))
     else:
         errors.print(f"[red]unknown solver {solver!r}[/red]")
         raise typer.Exit(2)
 
-    result = run_cell(
-        task, attempt, sandbox_kind=sandbox, config_name=name, config=chosen
-    )
+    result = run_cell(task, attempt, sandbox_kind=sandbox, config_name=name, config=chosen)
     path = result.write(out)
 
     verdict = "[green]resolved[/green]" if result.resolved else "[yellow]not resolved[/yellow]"

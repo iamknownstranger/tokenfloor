@@ -72,9 +72,7 @@ def test_the_request_carries_the_configured_context_window():
         seen.update(json.loads(request.content))
         return httpx.Response(200, json=CHAT_BODY)
 
-    client_for(handler).chat(
-        [Message("user", "x")], num_ctx=2000, max_tokens=256, temperature=0.2
-    )
+    client_for(handler).chat([Message("user", "x")], num_ctx=2000, max_tokens=256, temperature=0.2)
 
     assert seen["stream"] is False
     assert seen["options"] == {"temperature": 0.2, "num_ctx": 2000, "num_predict": 256}

@@ -129,9 +129,7 @@ def test_a_task_id_must_be_a_slug(bad):
 
 def test_two_golden_patches_are_refused():
     with pytest.raises(SpecError, match="not both"):
-        Task.from_yaml(
-            MINIMAL + '\ngolden_patch: "diff"\ngolden_patch_file: "x.patch"\n'
-        )
+        Task.from_yaml(MINIMAL + '\ngolden_patch: "diff"\ngolden_patch_file: "x.patch"\n')
 
 
 def test_a_task_that_is_not_a_mapping_is_refused():

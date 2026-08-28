@@ -94,9 +94,7 @@ def run_cell(
     return result
 
 
-def _prepared_sandbox(
-    task: Task, sandbox_kind: str, *, timeout: float
-) -> tuple[Prepared, Sandbox]:
+def _prepared_sandbox(task: Task, sandbox_kind: str, *, timeout: float) -> tuple[Prepared, Sandbox]:
     """Materialise the task, then hand back a sandbox with no network.
 
     When a task has setup commands they need the network, and the agent phase

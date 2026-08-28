@@ -40,9 +40,7 @@ class Changeset:
     @classmethod
     def between(cls, before: Tree, after: Tree) -> Changeset:
         written = {
-            path: data
-            for path, data in after.items()
-            if path not in before or before[path] != data
+            path: data for path, data in after.items() if path not in before or before[path] != data
         }
         deleted = tuple(sorted(set(before) - set(after)))
         return cls(written=written, deleted=deleted)

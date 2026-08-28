@@ -53,6 +53,7 @@ class LocalSandbox(Sandbox):
         self.python = python or sys.executable
         self._requested_root = Path(root) if root is not None else None
         self._root: Path | None = None
+        self._shims: Path | None = None
         self._owned = root is None
 
     # -- lifecycle -------------------------------------------------------
@@ -71,10 +72,14 @@ class LocalSandbox(Sandbox):
             self._root = self._requested_root
         else:
             self._root = Path(tempfile.mkdtemp(prefix="tokenfloor-"))
+        self._shims = _write_shims(self.python)
 
     def close(self) -> None:
         if self._root is not None and self._owned:
             shutil.rmtree(self._root, ignore_errors=True)
+        if self._shims is not None:
+            shutil.rmtree(self._shims, ignore_errors=True)
+            self._shims = None
         self._root = None
 
     # -- files -----------------------------------------------------------
@@ -126,8 +131,12 @@ class LocalSandbox(Sandbox):
         if argv and argv[0] in ("python", "python3"):
             argv[0] = self.python
 
+        # The shim directory comes first so a setup command written as
+        # `python -m pip install ...` reaches the interpreter that has the test
+        # runner, exactly as it would inside an image.
+        path = os.environ.get("PATH", "/usr/bin:/bin")
         environment = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PATH": f"{self._shims}:{path}" if self._shims else path,
             "HOME": str(self.root),
             "LANG": "C.UTF-8",
             # Keeps __pycache__ out of the tree, so a diff shows source changes
@@ -166,6 +175,28 @@ class LocalSandbox(Sandbox):
             duration_s=round(time.monotonic() - started, 3),
             timed_out=timed_out,
         )
+
+
+def _write_shims(python: str) -> Path:
+    """A directory of `python`/`pip` scripts pointing at one interpreter.
+
+    Without this, a task's setup command runs through a shell and finds
+    whatever `python` happens to be on the host's PATH -- which on a machine
+    with several interpreters is rarely the one holding the test runner. The
+    shims make the local backend behave like an image whose python is the
+    python, which is what task files are written against.
+    """
+    directory = Path(tempfile.mkdtemp(prefix="tokenfloor-bin-"))
+    for name, argv in (
+        ("python", f'exec "{python}" "$@"'),
+        ("python3", f'exec "{python}" "$@"'),
+        ("pip", f'exec "{python}" -m pip "$@"'),
+        ("pip3", f'exec "{python}" -m pip "$@"'),
+    ):
+        script = directory / name
+        script.write_text(f"#!/bin/sh\n{argv}\n")
+        script.chmod(0o755)
+    return directory
 
 
 def _kill_group(process: subprocess.Popen[bytes]) -> None:

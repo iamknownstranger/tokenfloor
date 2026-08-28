@@ -1,0 +1,178 @@
+name: sweep
+
+# The sweep itself: one job per (task, configuration) cell, run in parallel on
+# free runners, each writing a single result artifact. A cell that fails is
+# data -- half the point is knowing which configurations do not work -- so
+# fail-fast is off and a red cell never cancels its siblings.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "Difficulty tier to sweep (blank for all)"
+        type: choice
+        options: ["1", "2", "3", ""]
+        default: "1"
+      grid:
+        description: "Grid definition"
+        type: string
+        default: configs/grid.yaml
+      sandbox:
+        description: "Sandbox backend for the agent phase"
+        type: choice
+        options: [docker, local]
+        default: docker
+      sample:
+        description: "Run only the first N cells (0 = all). Use for a dry run."
+        type: string
+        default: "0"
+
+concurrency:
+  group: sweep-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.expand.outputs.matrix }}
+      cells: ${{ steps.expand.outputs.cells }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --group dev
+
+      - name: Expand the grid
+        id: expand
+        run: |
+          set -euo pipefail
+          args=(--grid "${{ inputs.grid }}" --out matrix.json)
+          # Written as `if` rather than `[ ... ] && ...`: under `set -e` a false
+          # test would end the step, and "no tier filter" is the normal case.
+          if [ -n "${{ inputs.tier }}" ]; then args+=(--tier "${{ inputs.tier }}"); fi
+          if [ "${{ inputs.sample }}" != "0" ]; then args+=(--sample "${{ inputs.sample }}"); fi
+          uv run tokenfloor grid "${args[@]}"
+          echo "matrix=$(cat matrix.json)" >> "$GITHUB_OUTPUT"
+          echo "cells=$(python -c "import json;print(len(json.load(open('matrix.json'))['include']))")" \
+            >> "$GITHUB_OUTPUT"
+
+      - name: Say what is about to run
+        run: |
+          echo "### Sweep" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- tier: \`${{ inputs.tier || 'all' }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- grid: \`${{ inputs.grid }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- sandbox: \`${{ inputs.sandbox }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- cells: ${{ steps.expand.outputs.cells }}" >> "$GITHUB_STEP_SUMMARY"
+
+  cell:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      # Free runners allow 20 concurrent jobs; asking for more just queues them
+      # while making the run harder to read.
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      # Serve models from the home directory rather than the packaged service's
+      # own location, so a single cache path covers them.
+      OLLAMA_MODELS: /home/runner/.ollama/models
+      OLLAMA_HOST: 127.0.0.1:11434
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --group dev
+
+      # Weights are the expensive part of a cell: ~2 GB restores in well under a
+      # minute, against eight to twelve minutes to pull. Keyed on the model
+      # alone, since one job only ever uses one.
+      - name: Restore the model
+        id: weights
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.ollama/models
+          key: ollama-models-${{ matrix.model }}
+
+      - name: Install and start Ollama
+        run: |
+          set -euo pipefail
+          curl -fsSL https://ollama.com/install.sh | sh
+          mkdir -p "$OLLAMA_MODELS"
+          nohup ollama serve > /tmp/ollama.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -sf "http://$OLLAMA_HOST/api/tags" >/dev/null && exit 0
+            sleep 1
+          done
+          echo "ollama never came up"; cat /tmp/ollama.log; exit 1
+
+      - name: Pull the model if the cache missed
+        if: steps.weights.outputs.cache-hit != 'true'
+        run: ollama pull "${{ matrix.model }}"
+
+      - name: Reclaim disk before the container work
+        run: |
+          # Weights, images and repositories share about 14 GB. Tier 3 fails on
+          # "no space left on device" rather than anything interesting if this
+          # is skipped.
+          docker image prune --all --force >/dev/null 2>&1 || true
+          df -h / | tail -1
+
+      - name: Run the cell
+        run: |
+          uv run tokenfloor run \
+            --task "${{ matrix.task }}" \
+            --config "${{ matrix.config }}" \
+            --grid "${{ inputs.grid }}" \
+            --sandbox "${{ inputs.sandbox }}" \
+            --out results/raw
+
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.task }}-${{ matrix.config }}
+          path: results/raw/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  collect:
+    needs: cell
+    # `always()` so a sweep with failed cells still produces a report: which
+    # configurations failed, and how, is most of what the sweep is for.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --group dev
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: results/raw
+          pattern: result-*
+          merge-multiple: true
+
+      - name: Analyse
+        run: |
+          set -euo pipefail
+          ls results/raw | head -20
+          uv run tokenfloor report results/raw \
+            --markdown report.md --json report.json
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sweep-report
+          path: |
+            report.md
+            report.json
+            results/raw
+          retention-days: 90

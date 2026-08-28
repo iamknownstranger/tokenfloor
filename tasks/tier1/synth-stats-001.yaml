@@ -9,6 +9,11 @@ source:
 environment:
   image: python:3.11-slim
   workdir: /work
+  setup:
+    # Idempotent on purpose: instant and offline where pytest is already
+    # importable, an install only in a bare image. Setup runs in a networked
+    # container whose result is frozen, so the agent phase stays offline.
+    - python -c "import pytest" || python -m pip install --no-cache-dir pytest
 
 test:
   runner: pytest

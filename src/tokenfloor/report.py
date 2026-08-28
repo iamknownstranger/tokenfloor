@@ -168,9 +168,7 @@ def cheapest_resolving(summaries: list[ConfigSummary], *, minimum_rate: float = 
     question would make the report a tautology.
     """
     qualifying = [
-        s
-        for s in summaries
-        if s.resolve_rate >= minimum_rate and s.tasks and not s.model_free
+        s for s in summaries if s.resolve_rate >= minimum_rate and s.tasks and not s.model_free
     ]
     if not qualifying:
         return None
@@ -296,9 +294,7 @@ def markdown(results: list[CellResult]) -> str:
 
 
 def _table(rows: list[dict[str, Any]]) -> str:
-    header = (
-        "| config | resolved | rate | mean tokens | tokens per resolve | mean steps | stop |"
-    )
+    header = "| config | resolved | rate | mean tokens | tokens per resolve | mean steps | stop |"
     lines = [header, "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
     for row in rows:
         per_resolve = row["tokens_per_resolved"]

@@ -1,0 +1,91 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep uv's cache off the runner's default location so the setup action can
+  # find it without each job repeating the path.
+  UV_CACHE_DIR: /tmp/uv-cache
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --group dev
+      - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --group dev --python ${{ matrix.python }}
+      # A runner has a Docker daemon, so the container backend's half of the
+      # conformance suite runs for real here rather than skipping as it does on
+      # a development machine. That includes the assertion that an offline
+      # container genuinely cannot reach the network, which is the property the
+      # whole benchmark rests on.
+      - run: docker version
+      - run: uv run pytest -q --durations=10
+
+  tasks:
+    # Every shipped task must pass its own baseline gate inside a container:
+    # fail_to_pass failing and pass_to_pass passing on the untouched tree. A
+    # task that stops satisfying that grades every agent as correct.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --group dev
+      - run: uv run tokenfloor validate --gate --sandbox docker
+      - name: The golden patch must resolve every task, in a container
+        run: |
+          set -euo pipefail
+          for task in $(uv run tokenfloor validate --ids); do
+            uv run tokenfloor run --task "$task" --solver golden \
+              --sandbox docker --out results/ci
+          done
+          uv run python - <<'PY'
+          from tokenfloor.results import load_results
+          rows = load_results("results/ci")
+          assert rows, "no results were written"
+          unresolved = [r.cell_id for r in rows if not r.resolved]
+          assert not unresolved, f"the golden patch failed to resolve: {unresolved}"
+          print(f"{len(rows)} task(s) resolved by their golden patch")
+          PY
+
+  grid:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --group dev
+      # Expansion is where a sweep discovers it is too big -- better here, in
+      # seconds, than after twenty jobs have each pulled two gigabytes of weights.
+      - run: uv run tokenfloor grid --out /tmp/matrix.json
+      - run: uv run python -c "
+          import json; m = json.load(open('/tmp/matrix.json'));
+          print(len(m['include']), 'cells'); assert len(m['include']) <= 256"
