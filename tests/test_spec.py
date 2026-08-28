@@ -10,6 +10,7 @@ from __future__ import annotations
 import textwrap
 
 import pytest
+
 from tokenfloor.spec import (
     BenchmarkSource,
     GitSource,
