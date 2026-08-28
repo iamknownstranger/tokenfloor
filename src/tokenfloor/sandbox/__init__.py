@@ -54,7 +54,14 @@ def open_sandbox(
     if kind == "docker":
         from .docker import DockerSandbox
 
-        return DockerSandbox(image=base or image, workdir=workdir, network=network)
+        return DockerSandbox(
+            image=base or image,
+            workdir=workdir,
+            network=network,
+            # A derived image exists only for this cell, so the sandbox that
+            # runs from it is the one that reclaims it.
+            owns_image=base is not None,
+        )
     raise SandboxError(f"unknown sandbox backend {kind!r}; known: {', '.join(BACKENDS)}")
 
 

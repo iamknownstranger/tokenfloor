@@ -86,6 +86,11 @@ jobs:
       # Expansion is where a sweep discovers it is too big -- better here, in
       # seconds, than after twenty jobs have each pulled two gigabytes of weights.
       - run: uv run tokenfloor grid --out /tmp/matrix.json
-      - run: uv run python -c "
-          import json; m = json.load(open('/tmp/matrix.json'));
-          print(len(m['include']), 'cells'); assert len(m['include']) <= 256"
+      - name: The matrix must fit the job cap
+        run: |
+          uv run python - <<'PY'
+          import json
+          cells = json.load(open("/tmp/matrix.json"))["include"]
+          print(len(cells), "cells")
+          assert len(cells) <= 256, "the sweep would be truncated by GitHub"
+          PY

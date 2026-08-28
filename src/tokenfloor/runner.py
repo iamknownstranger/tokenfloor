@@ -15,15 +15,14 @@ from typing import Any
 from .phases import (
     BadTask,
     PhaseError,
-    Prepared,
     baseline_gate,
     freeze,
     grade,
-    prepare,
+    open_prepared,
     withhold_graded_tests,
 )
 from .results import CellResult
-from .sandbox import Sandbox, SandboxError, open_sandbox
+from .sandbox import Sandbox, SandboxError
 from .solvers import Solver
 from .spec import Task
 
@@ -56,7 +55,7 @@ def run_cell(
 
     sandbox: Sandbox | None = None
     try:
-        prepared, sandbox = _prepared_sandbox(task, sandbox_kind, timeout=test_timeout)
+        prepared, sandbox = open_prepared(task, sandbox_kind, timeout=test_timeout)
         result.sandbox = sandbox.describe()
 
         baseline_gate(task, sandbox, timeout=test_timeout)
@@ -92,36 +91,3 @@ def run_cell(
         result.duration_s = round(time.monotonic() - started, 3)
 
     return result
-
-
-def _prepared_sandbox(task: Task, sandbox_kind: str, *, timeout: float) -> tuple[Prepared, Sandbox]:
-    """Materialise the task, then hand back a sandbox with no network.
-
-    When a task has setup commands they need the network, and the agent phase
-    must not have it. Those are two different containers: setup runs in a
-    networked one, its result is frozen, and every later phase runs in an
-    offline one built from that. A task with no setup skips the dance -- there
-    is nothing to install and nothing to fetch.
-    """
-    opener = dict(image=task.environment.image, workdir=task.environment.workdir)
-
-    if not task.environment.setup:
-        sandbox = open_sandbox(sandbox_kind, network=False, **opener)
-        sandbox.open()
-        try:
-            return prepare(task, sandbox, timeout=timeout), sandbox
-        except Exception:
-            sandbox.close()
-            raise
-
-    with open_sandbox(sandbox_kind, network=True, **opener) as prep:
-        prepared = prepare(task, prep, timeout=timeout)
-
-    sandbox = open_sandbox(sandbox_kind, base=prepared.base, network=False, **opener)
-    sandbox.open()
-    try:
-        sandbox.put_tree(prepared.tree)
-    except Exception:
-        sandbox.close()
-        raise
-    return prepared, sandbox

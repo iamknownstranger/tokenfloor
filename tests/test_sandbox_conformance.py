@@ -154,3 +154,33 @@ def test_the_container_really_has_no_network():
             timeout=30,
         )
     assert not result.ok, "an offline container reached the network"
+
+
+@pytest.mark.requires_docker
+def test_a_committed_image_outlives_the_container_that_made_it():
+    """Setup runs in a networked container; every later phase runs from its commit.
+
+    Which means the commit has to survive the container closing. Registering the
+    tag for cleanup on the container that produced it looks tidy and deletes the
+    image out from under the sandbox that was about to run from it -- so
+    ownership passes to whoever opens it, and that is asserted here rather than
+    discovered on a runner.
+    """
+    from tokenfloor.sandbox.docker import _docker
+
+    if not available("docker"):
+        pytest.skip("no docker daemon on this machine")
+
+    with open_sandbox("docker", network=True) as prep:
+        assert prep.exec(["sh", "-c", "echo installed > /opt/marker"]).ok
+        tag = prep.commit()
+    assert tag
+
+    derived = open_sandbox("docker", base=tag)
+    with derived:
+        result = derived.exec(["cat", "/opt/marker"])
+        assert result.ok, "the committed layer did not survive its container"
+        assert "installed" in result.stdout
+
+    # And the derived image is reclaimed, because a runner has little room for it.
+    assert _docker(["image", "inspect", tag]).returncode != 0

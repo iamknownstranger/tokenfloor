@@ -37,6 +37,7 @@ from pathlib import Path
 
 from .changes import Changeset
 from .results import Grade
+from .sandbox import open_sandbox
 from .sandbox.base import Sandbox, read_tree
 from .spec import BenchmarkSource, GitSource, LocalSource, Task
 
@@ -296,3 +297,47 @@ def grade(
         duration_s=round(time.monotonic() - started, 3),
         tail="" if resolved else report.tail,
     )
+
+
+def open_prepared(
+    task: Task, sandbox_kind: str = "local", *, timeout: float = 900.0
+) -> tuple[Prepared, Sandbox]:
+    """Materialise the task, then hand back a sandbox with no network.
+
+    When a task has setup commands they need the network, and the agent phase
+    must not have it. Those are two different containers: setup runs in a
+    networked one, its result is frozen, and every later phase runs in an
+    offline one built from that. A task with no setup skips the dance -- there
+    is nothing to install and nothing to fetch.
+
+    Every caller that materialises a task goes through here. Opening a sandbox
+    directly and calling :func:`prepare` on it looks equivalent and is not: the
+    sandbox defaults to offline, so the setup step fails to resolve DNS and the
+    task looks broken rather than the code path.
+
+    The caller owns the returned sandbox and must close it.
+    """
+    opener = dict(image=task.environment.image, workdir=task.environment.workdir)
+
+    if not task.environment.setup:
+        sandbox = open_sandbox(sandbox_kind, network=False, **opener)
+        sandbox.open()
+        try:
+            return prepare(task, sandbox, timeout=timeout), sandbox
+        except Exception:
+            sandbox.close()
+            raise
+
+    with open_sandbox(sandbox_kind, network=True, **opener) as prep:
+        prepared = prepare(task, prep, timeout=timeout)
+
+    sandbox = open_sandbox(sandbox_kind, base=prepared.base, network=False, **opener)
+    try:
+        sandbox.open()
+        sandbox.put_tree(prepared.tree)
+    except Exception:
+        # Closing also reclaims the derived image, which would otherwise be
+        # left behind on a runner that has little room for it.
+        sandbox.close()
+        raise
+    return prepared, sandbox

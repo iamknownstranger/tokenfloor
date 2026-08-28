@@ -19,11 +19,10 @@ from rich.table import Table
 from .agent import AgentConfig, ToolAgent
 from .grid import Grid, GridError, config_name
 from .models import DEFAULT_HOST, OllamaClient
-from .phases import BadTask, baseline_gate, prepare
+from .phases import BadTask, baseline_gate, open_prepared
 from .report import build, markdown
 from .results import load_results
 from .runner import run_cell
-from .sandbox import open_sandbox
 from .solvers import GoldenSolver, NoopSolver
 from .spec import SpecError, Task, Tier, load_all
 
@@ -79,16 +78,21 @@ def validate(
 
 
 def _gate(task: Task, sandbox_kind: str) -> tuple[str, bool]:
+    box = None
     try:
-        with open_sandbox(sandbox_kind, image=task.environment.image) as box:
-            prepare(task, box)
-            baseline_gate(task, box)
+        # Through open_prepared, so setup runs where it can reach the network,
+        # exactly as it does in a real cell.
+        _, box = open_prepared(task, sandbox_kind)
+        baseline_gate(task, box)
     except BadTask as exc:
         errors.print(f"[red]{task.id}[/red]: {exc}")
         return "[red]failed[/red]", False
     except Exception as exc:  # noqa: BLE001 - reported, not raised, so one bad task
         errors.print(f"[red]{task.id}[/red]: {type(exc).__name__}: {exc}")
         return "[red]error[/red]", False
+    finally:
+        if box is not None:
+            box.close()
     return "[green]ok[/green]", True
 
 

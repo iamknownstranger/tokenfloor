@@ -23,6 +23,7 @@ from tokenfloor.phases import (
     baseline_gate,
     freeze,
     grade,
+    open_prepared,
     prepare,
     run_tests,
     source_tree,
@@ -88,6 +89,58 @@ def test_a_failing_setup_command_aborts_loudly(task, box):
     )
     with pytest.raises(PhaseError, match="setup failed"):
         prepare(broken, box)
+
+
+def test_setup_runs_with_a_network_and_everything_after_it_does_not(task, monkeypatch):
+    """The two-container dance, asserted.
+
+    A task's setup installs things, which needs the network; the agent phase
+    must not have it. Opening one offline sandbox and calling prepare on it
+    looks equivalent and silently fails to resolve DNS -- which reads as a
+    broken task rather than a broken code path, so it gets a test.
+    """
+    from tokenfloor import phases
+
+    opened: list[bool] = []
+    real = phases.open_sandbox
+
+    def record(kind, **kwargs):
+        opened.append(bool(kwargs.get("network")))
+        return real(kind, **kwargs)
+
+    monkeypatch.setattr(phases, "open_sandbox", record)
+    assert task.environment.setup, "this task is supposed to have a setup step"
+
+    _, box = open_prepared(task, "local")
+    try:
+        assert opened == [True, False], (
+            "setup must run in a networked sandbox and every later phase in an offline one"
+        )
+    finally:
+        box.close()
+
+
+def test_a_task_with_no_setup_opens_one_offline_sandbox(task, monkeypatch):
+    """Nothing to install means nothing to fetch, so skip the second container."""
+    from tokenfloor import phases
+
+    bare = task.model_copy(
+        update={"environment": task.environment.model_copy(update={"setup": []})}
+    )
+    opened: list[bool] = []
+    real = phases.open_sandbox
+
+    def record(kind, **kwargs):
+        opened.append(bool(kwargs.get("network")))
+        return real(kind, **kwargs)
+
+    monkeypatch.setattr(phases, "open_sandbox", record)
+
+    _, box = open_prepared(bare, "local")
+    try:
+        assert opened == [False]
+    finally:
+        box.close()
 
 
 # -- the baseline gate ---------------------------------------------------

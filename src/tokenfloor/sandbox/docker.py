@@ -70,15 +70,20 @@ class DockerSandbox(Sandbox):
         network: bool = False,
         memory: str | None = None,
         cpus: str | None = None,
+        owns_image: bool = False,
     ) -> None:
         self.image = image
+        #: True when ``image`` is a tag this harness committed for this run, so
+        #: closing should reclaim it. A committed layer is the largest thing a
+        #: cell leaves behind and a runner has about 14 GB for images, weights
+        #: and repositories together.
+        self.owns_image = owns_image
         self.workdir = workdir or "/work"
         self.network = network
         self.memory = memory
         self.cpus = cpus
         self.container = f"tokenfloor-{uuid.uuid4().hex[:12]}"
         self._running = False
-        self._committed: list[str] = []
 
     @property
     def enforces_network_isolation(self) -> bool:  # type: ignore[override]
@@ -128,9 +133,9 @@ class DockerSandbox(Sandbox):
         if self._running:
             _docker(["rm", "--force", "--volumes", self.container], timeout=120)
             self._running = False
-        for image in self._committed:
-            _docker(["image", "rm", "--force", image], timeout=120)
-        self._committed.clear()
+        if self.owns_image:
+            _docker(["image", "rm", "--force", self.image], timeout=120)
+            self.owns_image = False
 
     def commit(self) -> str | None:
         """Freeze the container, so a later offline one inherits its setup."""
@@ -142,9 +147,10 @@ class DockerSandbox(Sandbox):
                 f"could not commit {self.container}: "
                 f"{done.stderr.decode('utf-8', 'replace').strip()}"
             )
-        # Committed layers are the largest thing this leaves behind, and a
-        # runner has ~14 GB for images, models and repositories together.
-        self._committed.append(tag)
+        # Deliberately not registered for deletion here. The whole point of a
+        # commit is that a *later* sandbox runs from it, and reclaiming the tag
+        # when this container closes would delete the image out from under it.
+        # Ownership passes to whoever opens it; see ``owns_image``.
         return tag
 
     def _require_running(self) -> None:
