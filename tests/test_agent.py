@@ -188,6 +188,50 @@ def test_the_agent_can_run_the_ungraded_tests(task, box):
     assert "passed" in agent.transcript[3].content
 
 
+def test_repeating_an_action_is_refused_rather_than_re_run(task, box):
+    """The failure a real 1.5B model produced: five steps, five identical listings.
+
+    Re-running it would return the same observation, so the model sees no reason
+    to stop -- and the cell ends up measuring willingness to repeat rather than
+    ability to fix a bug.
+    """
+    listing = '<action name="list_files"><dir></dir></action>'
+    agent = ToolAgent(ScriptedClient([listing, listing, FINISH]), AgentConfig(max_steps=5))
+    agent.solve(box, task)
+
+    first, second = agent.transcript[3].content, agent.transcript[5].content
+    assert "flagparse" in first
+    assert "same action" in second
+
+
+def test_a_different_argument_is_not_a_repeat(task, box):
+    agent = ToolAgent(
+        ScriptedClient(
+            [
+                '<action name="list_files"><dir></dir></action>',
+                '<action name="list_files"><dir>tests</dir></action>',
+                FINISH,
+            ]
+        )
+    )
+    agent.solve(box, task)
+    assert "same action" not in agent.transcript[5].content
+
+
+def test_writing_a_file_back_unchanged_is_not_reported_as_progress(task, box):
+    """It costs a step and a lot of output tokens and achieves nothing."""
+    current = box.read_file("flagparse/__init__.py").decode()
+    echo = (
+        '<action name="write_file"><path>flagparse/__init__.py</path>'
+        f"<content>\n{current}</content></action>"
+    )
+    agent = ToolAgent(ScriptedClient([echo, FINISH]))
+    outcome = agent.solve(box, task)
+
+    assert "unchanged" in agent.transcript[3].content
+    assert outcome.stop_reason == "no_edits", "an echo is not an edit"
+
+
 # -- end to end ----------------------------------------------------------
 
 

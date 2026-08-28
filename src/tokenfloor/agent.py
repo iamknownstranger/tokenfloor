@@ -52,6 +52,16 @@ NO_ACTION = (
     '<action name="read_file"><path>path/to/file.py</path></action>'
 )
 
+#: Small models loop. Left alone, one will spend an entire step budget calling
+#: `list_files` and reading the same answer each time -- which measures the
+#: model's willingness to repeat itself rather than its ability to fix a bug.
+#: Repeating an action is not re-executed; the step is spent saying so.
+REPEATED = (
+    "That is the same action, with the same arguments, as your last one -- the "
+    "result would be identical. Do something different: read a file you have not "
+    "read, or edit the source."
+)
+
 
 @dataclass(frozen=True)
 class AgentConfig:
@@ -137,6 +147,7 @@ class ToolAgent:
         steps = 0
         stop_reason = "step_budget"
         note: str | None = None
+        last_action: tuple[str, tuple[tuple[str, str], ...]] | None = None
 
         self.transcript = [
             Message("system", system_prompt(config.prompt_variant)),
@@ -178,7 +189,12 @@ class ToolAgent:
                 note = action.args.get("note", "")
                 break
 
-            observation, changed = self._perform(action, sandbox, task)
+            signature = (action.name, tuple(sorted(action.args.items())))
+            if signature == last_action:
+                observation, changed = REPEATED, False
+            else:
+                observation, changed = self._perform(action, sandbox, task)
+            last_action = signature
             edits += int(changed)
             self.transcript.append(Message("user", _clip(observation, config.observation_chars)))
 
@@ -247,7 +263,17 @@ class ToolAgent:
                 path = args.get("path", "")
                 if "content" not in args:
                     return "write_file needs a <content> block.", False
-                sandbox.write_file(path, (args["content"] + "\n").encode())
+                data = (args["content"] + "\n").encode()
+                before = sandbox.read_file(path) if sandbox.exists(path) else None
+                sandbox.write_file(path, data)
+                if before == data:
+                    # "Wrote path." would read as progress. A model that echoes
+                    # a file back unchanged has spent a step and a lot of output
+                    # tokens on nothing and needs to be told.
+                    return (
+                        f"{path} is unchanged -- you wrote back exactly what was already there.",
+                        False,
+                    )
                 return f"Wrote {path}.", True
 
             if action.name == "replace":

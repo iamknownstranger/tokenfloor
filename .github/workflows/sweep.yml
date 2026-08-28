@@ -103,6 +103,12 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL https://ollama.com/install.sh | sh
+          # The installer registers a system service that runs as its own user
+          # with its own model directory. Leaving it up means pulling into one
+          # place and caching another, so the server this job talks to is
+          # started here, with this job's OLLAMA_MODELS.
+          sudo systemctl stop ollama 2>/dev/null || true
+          sudo systemctl disable ollama 2>/dev/null || true
           mkdir -p "$OLLAMA_MODELS"
           nohup ollama serve > /tmp/ollama.log 2>&1 &
           for _ in $(seq 1 60); do
@@ -111,9 +117,22 @@ jobs:
           done
           echo "ollama never came up"; cat /tmp/ollama.log; exit 1
 
-      - name: Pull the model if the cache missed
-        if: steps.weights.outputs.cache-hit != 'true'
-        run: ollama pull "${{ matrix.model }}"
+      # Deliberately not `if: cache-hit != 'true'`. A restore that reports a hit
+      # is not proof the weights are present -- an earlier run can save an
+      # entry that is empty, or written somewhere the packaged service put them
+      # instead. Then the pull is skipped, every call 404s, and the cell looks
+      # like a model that solved nothing. Ask the server what it actually has.
+      - name: Make sure the model is really here
+        run: |
+          set -euo pipefail
+          echo "restored $(du -sh "$OLLAMA_MODELS" 2>/dev/null | cut -f1) of weights"
+          if ollama list | grep -Fq "${{ matrix.model }}"; then
+            echo "${{ matrix.model }} is present"
+          else
+            echo "not present despite cache-hit=${{ steps.weights.outputs.cache-hit }}; pulling"
+            ollama pull "${{ matrix.model }}"
+          fi
+          ollama list
 
       - name: Reclaim disk before the container work
         run: |
