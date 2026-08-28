@@ -27,7 +27,24 @@ import httpx
 from ..results import Usage
 from .base import Message, ModelClient, ModelError, Reply
 
-DEFAULT_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+
+def normalise_host(host: str) -> str:
+    """Accept Ollama's own spelling of a host as well as a URL.
+
+    ``OLLAMA_HOST`` is Ollama's variable and its documented form is
+    ``127.0.0.1:11434`` -- no scheme, because ``ollama serve`` binds rather than
+    fetches. httpx needs a URL, so setting that variable the way the Ollama docs
+    say to would otherwise fail every request with "missing protocol", which
+    reads as a model that answered nothing rather than a client that never
+    asked.
+    """
+    host = host.strip().rstrip("/")
+    if "://" not in host:
+        host = f"http://{host}"
+    return host
+
+
+DEFAULT_HOST = normalise_host(os.environ.get("OLLAMA_HOST", "127.0.0.1:11434"))
 
 
 class OllamaClient(ModelClient):
@@ -41,7 +58,7 @@ class OllamaClient(ModelClient):
         client: httpx.Client | None = None,
     ) -> None:
         self.model = model
-        self.host = host.rstrip("/")
+        self.host = normalise_host(host)
         self._client = client or httpx.Client(timeout=httpx.Timeout(600.0))
         self._owns_client = client is None
 

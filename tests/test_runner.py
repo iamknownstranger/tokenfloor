@@ -149,6 +149,30 @@ def test_a_mis_specified_task_is_reported_as_a_bad_task_not_a_failed_agent(task)
     assert "baseline gate" in (result.error or "")
 
 
+class Unreachable:
+    """Stands in for an inference server that is not there."""
+
+    name = "unreachable"
+
+    def solve(self, sandbox, task):
+        from tokenfloor.results import AgentOutcome
+
+        return AgentOutcome(steps=0, stop_reason="error", note="nothing answered")
+
+
+def test_an_agent_that_never_reached_the_model_is_not_a_graded_result(task):
+    """Otherwise a dead server fills the report with real-looking zeros.
+
+    Four configurations that each "failed to solve the task" and four
+    configurations that never ran look identical in a resolve rate, and only one
+    of those is a finding.
+    """
+    result = run_cell(task, Unreachable())
+    assert result.status == "agent_error"
+    assert result.error == "nothing answered"
+    assert not result.resolved
+
+
 def test_an_unknown_sandbox_backend_is_a_harness_error(task):
     result = run_cell(task, NoopSolver(), sandbox_kind="podman")
     assert result.status == "harness_error"

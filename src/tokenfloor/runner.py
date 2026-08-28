@@ -77,7 +77,14 @@ def run_cell(
         # away cannot tell us that.
         result.grade = grade(task, sandbox, prepared, changeset, timeout=test_timeout)
         if result.status != "agent_error":
-            result.status = "graded"
+            # An agent that stopped on an error is not a configuration that
+            # failed to solve the task -- it is a run that did not happen. The
+            # distinction matters most when it is systematic: an unreachable
+            # inference server would otherwise fill the report with real-looking
+            # zeros for every configuration in the sweep.
+            result.status = "agent_error" if result.agent.stop_reason == "error" else "graded"
+            if result.status == "agent_error" and not result.error:
+                result.error = result.agent.note
 
     except BadTask as exc:
         result.status = "bad_task"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .base import Message, ModelClient, ModelError, Reply
-from .ollama import DEFAULT_HOST, OllamaClient
+from .ollama import DEFAULT_HOST, OllamaClient, normalise_host
 from .scripted import ScriptedClient
 
 __all__ = [
@@ -14,6 +14,7 @@ __all__ = [
     "OllamaClient",
     "Reply",
     "ScriptedClient",
+    "normalise_host",
     "open_model",
 ]
 

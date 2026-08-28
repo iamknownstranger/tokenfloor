@@ -11,7 +11,14 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from tokenfloor.models import Message, ModelError, OllamaClient, ScriptedClient, open_model
+from tokenfloor.models import (
+    Message,
+    ModelError,
+    OllamaClient,
+    ScriptedClient,
+    normalise_host,
+    open_model,
+)
 
 CHAT_BODY = {
     "model": "qwen2.5-coder:1.5b",
@@ -99,6 +106,29 @@ def test_availability_is_a_question_not_an_exception():
 
     assert client_for(refuse).available() is False
     assert client_for(lambda request: httpx.Response(200, json={"models": []})).available()
+
+
+# -- the host ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("127.0.0.1:11434", "http://127.0.0.1:11434"),
+        ("localhost:11434/", "http://localhost:11434"),
+        ("http://ollama:11434", "http://ollama:11434"),
+        ("https://ollama.example/", "https://ollama.example"),
+    ],
+)
+def test_ollamas_own_spelling_of_a_host_is_accepted(given, expected):
+    """OLLAMA_HOST is documented as `host:port`, with no scheme.
+
+    Setting it the way the Ollama docs say to used to fail every request with
+    "missing protocol" -- which lands in the report as a model that answered
+    nothing rather than a client that never asked.
+    """
+    assert normalise_host(given) == expected
+    assert OllamaClient("m", host=given).host == expected
 
 
 # -- the factory ---------------------------------------------------------

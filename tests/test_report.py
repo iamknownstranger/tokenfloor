@@ -96,6 +96,27 @@ def test_cells_that_never_produced_a_verdict_are_counted_apart():
     assert rows[0].failures == 1
 
 
+def test_a_cell_that_never_reached_the_model_is_not_counted_as_a_failed_attempt():
+    """It measured the inference server, not the configuration."""
+    dead = cell("t2", "c", resolved=False, tokens=0, calls=0, status="agent_error")
+    dead.agent.stop_reason = "error"
+    rows = summarise([cell("t1", "c", resolved=True, tokens=100), dead])
+
+    assert rows[0].tasks == 1
+    assert rows[0].resolve_rate == 1.0
+    assert rows[0].failures == 1
+
+
+def test_a_sweep_where_nothing_ran_says_so_rather_than_reporting_zeros():
+    dead = cell("t1", "c", resolved=False, tokens=0, calls=0, status="agent_error")
+    dead.agent.stop_reason = "error"
+    dead.agent.note = "ollama did not answer"
+
+    text = markdown([dead])
+    assert "never reached the model" in text
+    assert "ollama did not answer" in text
+
+
 def test_the_cost_of_a_success_is_none_when_there_were_none():
     """Not zero and not infinity; both would sort as if they meant something."""
     rows = summarise([cell("t1", "c", resolved=False, tokens=5000)])

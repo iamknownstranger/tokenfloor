@@ -168,6 +168,20 @@ jobs:
             --markdown report.md --json report.json
           cat report.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: A sweep where nothing ran is a failure, not a result
+        run: |
+          uv run python - <<'PY'
+          import json, sys
+          data = json.load(open("report.json"))
+          if data["never_ran"] == data["cells"]:
+              sys.exit(
+                  f"all {data['cells']} cells failed before reaching the model "
+                  f"({data['first_agent_error']}). The sweep measured the inference "
+                  "server, not the configurations."
+              )
+          print(f"{data['cells'] - data['never_ran']} of {data['cells']} cells reached the model")
+          PY
+
       - uses: actions/upload-artifact@v4
         with:
           name: sweep-report

@@ -103,13 +103,26 @@ def summarise(results: list[CellResult]) -> list[ConfigSummary]:
     them entirely would let a config that crashed on the hard tasks look strong
     on the easy ones.
     """
+
+    def counts(cell: CellResult) -> bool:
+        """Whether this cell says anything about the configuration.
+
+        A cell whose agent never managed a single model call did not measure the
+        configuration; it measured the inference server being down. Counting it
+        as an unresolved attempt would report a whole sweep of real-looking
+        zeros when the truth is that nothing ran.
+        """
+        if cell.grade is None:
+            return False
+        return not (cell.agent.stop_reason == "error" and cell.agent.usage.calls == 0)
+
     grouped: dict[tuple[int, str], list[CellResult]] = defaultdict(list)
     for result in results:
         grouped[(result.tier, result.config_name)].append(result)
 
     summaries: list[ConfigSummary] = []
     for (tier, config_name), cells in sorted(grouped.items()):
-        graded = [cell for cell in cells if cell.grade is not None]
+        graded = [cell for cell in cells if counts(cell)]
         summaries.append(
             ConfigSummary(
                 tier=tier,
@@ -229,6 +242,13 @@ def build(results: list[CellResult]) -> dict[str, Any]:
         "graded": sum(1 for r in results if r.status == "graded"),
         "bad_tasks": sorted({r.task_id for r in results if r.status == "bad_task"}),
         "harness_errors": sum(1 for r in results if r.status == "harness_error"),
+        "never_ran": sum(
+            1 for r in results if r.agent.stop_reason == "error" and r.agent.usage.calls == 0
+        ),
+        "first_agent_error": next(
+            (r.agent.note for r in results if r.agent.stop_reason == "error" and r.agent.note),
+            None,
+        ),
         "total_tokens": sum(r.total_tokens for r in results),
         "tiers": tiers,
     }
@@ -253,6 +273,13 @@ def markdown(results: list[CellResult]) -> str:
         )
     if data["harness_errors"]:
         out.append(f"\n**{data['harness_errors']} cell(s) failed inside the harness.**")
+    if data["never_ran"]:
+        out.append(
+            f"\n**{data['never_ran']} cell(s) never reached the model at all** -- those are "
+            "excluded from every rate below, because they measure the inference server "
+            "rather than the configuration. First error: "
+            f"`{data['first_agent_error']}`"
+        )
 
     for tier, section in data["tiers"].items():
         out += ["", f"## {TIER_NAMES.get(tier, f'tier {tier}')}", ""]
