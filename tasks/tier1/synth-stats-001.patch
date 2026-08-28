@@ -1,0 +1,14 @@
+--- a/ministats/__init__.py
++++ b/ministats/__init__.py
+@@ -26,7 +26,10 @@
+ def median(values: Sequence[float]) -> float:
+     """The middle value, or the midpoint of the two middle values."""
+     numbers = sorted(_checked(values))
+-    return numbers[len(numbers) // 2]
++    middle = len(numbers) // 2
++    if len(numbers) % 2:
++        return numbers[middle]
++    return (numbers[middle - 1] + numbers[middle]) / 2
+ 
+ 
+ def mode(values: Sequence[float]) -> float:

@@ -1,0 +1,18 @@
+--- a/flagparse/__init__.py
++++ b/flagparse/__init__.py
+@@ -13,7 +13,14 @@
+ 
+ 
+ def _is_flag(token: str) -> bool:
+-    return token.startswith("-")
++    if not token.startswith("-"):
++        return False
++    # A leading '-' also introduces a negative number, and those are values:
++    # ``-5`` and ``-3.5`` are positional arguments, not switches.
++    body = token[1:]
++    if body[:1].isdigit() or (body[:1] == "." and body[1:2].isdigit()):
++        return False
++    return True
+ 
+ 
+ def parse(argv: list[str]) -> tuple[dict[str, object], list[str]]:

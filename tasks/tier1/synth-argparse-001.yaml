@@ -1,0 +1,34 @@
+id: synth-argparse-001
+tier: 1
+title: Negative numbers are parsed as flags
+
+source:
+  kind: local
+  path: ../../fixtures/argparse-001
+
+environment:
+  image: python:3.11-slim
+  workdir: /work
+
+test:
+  runner: pytest
+  fail_to_pass:
+    - tests/test_flags.py::test_negative_number
+    - tests/test_flags.py::test_negative_float
+  pass_to_pass:
+    - tests/test_flags.py::test_basic
+
+golden_patch_file: synth-argparse-001.patch
+
+problem_statement: |
+  `flagparse.parse` treats any token beginning with `-` as a flag, so negative
+  numbers are swallowed:
+
+      >>> parse(["offset", "-5"])
+      ({'5': True}, ['offset'])
+
+  The expected result is `({}, ['offset', '-5'])` -- a negative number is a
+  value, not a switch. The same applies to negative floats such as `-3.5`.
+
+  Bare switches (`--verbose`), named values (`--name=alice`) and the error on
+  a lone `-` must keep working exactly as they do today.

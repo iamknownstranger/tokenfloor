@@ -1,0 +1,31 @@
+id: synth-stats-001
+tier: 1
+title: median is wrong for an even number of values
+
+source:
+  kind: local
+  path: ../../fixtures/stats-001
+
+environment:
+  image: python:3.11-slim
+  workdir: /work
+
+test:
+  runner: pytest
+  fail_to_pass:
+    - tests/test_median.py::test_median_even
+    - tests/test_median.py::test_median_even_unsorted
+  pass_to_pass:
+    - tests/test_median.py::test_median_odd
+
+golden_patch_file: synth-stats-001.patch
+
+problem_statement: |
+  `ministats.median` returns the upper of the two middle values when the input
+  has an even length, instead of their midpoint:
+
+      >>> median([1, 2, 3, 4])
+      3
+
+  It should return `2.5`. Odd-length inputs already behave correctly and must
+  keep doing so, as must the `EmptyInput` error on an empty sequence.
