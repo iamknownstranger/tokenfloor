@@ -1,0 +1,215 @@
+"""The agent loop, against a scripted model.
+
+A real model here would make these tests slow, flaky and dependent on a server
+that is not present on most machines -- and would test the model rather than
+the loop. What needs proving is that the loop counts every token it spends,
+stops when it said it would, and cannot be talked out of either by a badly
+formatted reply.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tokenfloor.agent import AgentConfig, ToolAgent, parse_action
+from tokenfloor.models import Message, ModelError, ScriptedClient
+from tokenfloor.models.base import ModelClient, Reply
+from tokenfloor.phases import prepare, withhold_graded_tests
+from tokenfloor.results import Usage
+from tokenfloor.runner import run_cell
+from tokenfloor.sandbox import open_sandbox
+from tokenfloor.spec import load_all
+
+READ = '<action name="read_file"><path>flagparse/__init__.py</path></action>'
+FINISH = '<action name="finish"><note>fixed it</note></action>'
+
+FIX = """\
+<action name="replace">
+<path>flagparse/__init__.py</path>
+<old>    return token.startswith("-")</old>
+<new>    if not token.startswith("-"):
+        return False
+    return not token[1:2].isdigit()</new>
+</action>"""
+
+
+@pytest.fixture()
+def task(tasks_dir):
+    return next(t for t in load_all(tasks_dir) if t.id == "synth-argparse-001")
+
+
+@pytest.fixture()
+def box(task):
+    """An open sandbox with the task already materialised in it."""
+    with open_sandbox("local") as sandbox:
+        prepare(task, sandbox)
+        yield sandbox
+
+
+# -- parsing -------------------------------------------------------------
+
+
+def test_an_action_is_found_after_prose():
+    action = parse_action(f"PLAN: read the parser first.\n{READ}")
+    assert action is not None
+    assert action.name == "read_file"
+    assert action.args == {"path": "flagparse/__init__.py"}
+
+
+def test_unquoted_and_uppercase_names_are_accepted():
+    """A small model is inconsistent about quoting; that is not what we measure."""
+    assert parse_action("<ACTION NAME=finish><note>done</note></ACTION>").name == "finish"
+
+
+def test_prose_alone_parses_to_nothing():
+    assert parse_action("I think the bug is in the parser.") is None
+
+
+def test_code_containing_markup_survives_a_write():
+    action = parse_action(
+        '<action name="write_file"><path>x.py</path><content>\n'
+        'TEMPLATE = "</content> looks like a tag"\n'
+        "</content></action>"
+    )
+    assert action is not None
+    assert action.args["content"] == 'TEMPLATE = "</content> looks like a tag"'
+
+
+def test_indentation_inside_a_block_is_preserved():
+    action = parse_action(
+        '<action name="replace"><path>x.py</path>'
+        "<old>\n    return 1</old><new>\n    return 2</new></action>"
+    )
+    assert action is not None
+    assert action.args["old"] == "    return 1"
+
+
+# -- accounting ----------------------------------------------------------
+
+
+def test_every_call_is_counted_even_when_the_reply_is_useless(task, box):
+    client = ScriptedClient(["no action here", "still none", FINISH])
+    outcome = ToolAgent(client, AgentConfig(max_steps=5)).solve(box, task)
+
+    assert outcome.steps == 3
+    assert outcome.usage.calls == 3
+    assert outcome.usage.total_tokens > 0
+    assert outcome.tool_calls["<unparsed>"] == 2
+
+
+def test_the_step_budget_is_a_budget(task, box):
+    client = ScriptedClient([READ] * 10)
+    outcome = ToolAgent(client, AgentConfig(max_steps=3)).solve(box, task)
+
+    assert outcome.steps == 3
+    assert outcome.stop_reason == "step_budget"
+    assert len(client.calls) == 3
+
+
+def test_finishing_without_editing_is_not_recorded_as_finished(task, box):
+    """Declaring victory is not free and should not read like success."""
+    outcome = ToolAgent(ScriptedClient([READ, FINISH])).solve(box, task)
+    assert outcome.stop_reason == "no_edits"
+
+
+def test_a_model_that_fails_stops_the_loop_and_keeps_what_was_spent(task, box):
+
+    class Flaky(ModelClient):
+        kind = "flaky"
+        model = "flaky"
+
+        def __init__(self):
+            self.n = 0
+
+        def chat(self, messages, **kwargs):
+            self.n += 1
+            if self.n > 1:
+                raise ModelError("the server went away")
+            return Reply(content=READ, usage=Usage(prompt_tokens=7, completion_tokens=3, calls=1))
+
+    outcome = ToolAgent(Flaky()).solve(box, task)
+    assert outcome.stop_reason == "error"
+    assert "went away" in (outcome.note or "")
+    assert outcome.usage.total_tokens == 10, "tokens already spent must survive the failure"
+
+
+def test_the_transcript_is_trimmed_but_never_loses_the_task(task, box):
+    agent = ToolAgent(ScriptedClient([READ] * 6), AgentConfig(max_steps=6, context_budget=200))
+    agent.solve(box, task)
+
+    for sent in agent.client.calls:
+        assert sent[0].role == "system"
+        assert "Problem:" in sent[1].content
+
+
+# -- the tools -----------------------------------------------------------
+
+
+def test_a_replace_that_does_not_match_is_told_so_rather_than_silently_dropped(task, box):
+    bad = (
+        '<action name="replace"><path>flagparse/__init__.py</path>'
+        "<old>this text is not in the file</old><new>x</new></action>"
+    )
+    agent = ToolAgent(ScriptedClient([bad, FINISH]))
+    agent.solve(box, task)
+
+    observation = agent.transcript[3].content
+    assert "not found verbatim" in observation
+
+
+def test_an_ambiguous_replace_is_refused(task, box):
+    box.write_file("dup.py", b"x = 1\nx = 1\n")
+    ambiguous = (
+        '<action name="replace"><path>dup.py</path><old>x = 1</old><new>x = 2</new></action>'
+    )
+    agent = ToolAgent(ScriptedClient([ambiguous, FINISH]))
+    agent.solve(box, task)
+    assert "appears 2 times" in agent.transcript[3].content
+
+
+def test_reading_a_missing_file_is_an_observation_not_a_crash(task, box):
+    missing = '<action name="read_file"><path>nope.py</path></action>'
+    agent = ToolAgent(ScriptedClient([missing, FINISH]))
+    outcome = agent.solve(box, task)
+    assert outcome.stop_reason == "no_edits"
+    assert "That failed" in agent.transcript[3].content
+
+
+def test_an_unknown_action_is_named_back(task, box):
+    agent = ToolAgent(ScriptedClient(['<action name="sudo"><x>y</x></action>', FINISH]))
+    agent.solve(box, task)
+    assert "Unknown action" in agent.transcript[3].content
+
+
+def test_the_agent_can_run_the_ungraded_tests(task, box):
+    withhold_graded_tests(task, box)
+    agent = ToolAgent(ScriptedClient(['<action name="run_tests"></action>', FINISH]))
+    agent.solve(box, task)
+    assert "passed" in agent.transcript[3].content
+
+
+# -- end to end ----------------------------------------------------------
+
+
+def test_a_scripted_agent_can_actually_resolve_a_task(task):
+    """The whole pipeline with an agent in it, minus the inference."""
+    agent = ToolAgent(ScriptedClient([READ, FIX, FINISH]), name="scripted")
+    result = run_cell(
+        task, agent, config_name="scripted-fix", config={"model": "scripted", "max_steps": 15}
+    )
+
+    assert result.status == "graded"
+    assert result.resolved, result.grade and result.grade.tail
+    assert result.agent.stop_reason == "finished"
+    assert result.agent.steps == 3
+    assert result.total_tokens > 0, "a resolved run with no recorded tokens is not measurable"
+    assert result.agent.tool_calls == {"read_file": 1, "replace": 1, "finish": 1}
+
+
+def test_the_scripted_backend_is_labelled_as_synthetic():
+    """So a row produced without inference can never be read as a measurement."""
+    client = ScriptedClient([FINISH])
+    assert client.describe() == {"kind": "scripted", "model": "scripted"}
+    with pytest.raises(ModelError, match="the agent asked for"):
+        client.chat([Message("user", "a")])
+        client.chat([Message("user", "b")])
