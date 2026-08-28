@@ -1,0 +1,22 @@
+# The sweep. Four axes, deliberately few: every extra one multiplies the matrix
+# and GitHub stops at 256 jobs per workflow run.
+#
+# 3 models x 3 step budgets x 2 prompts x 2 context windows = 36 configurations.
+# Against the two tier-1 tasks that is 72 cells, well inside the cap; the same
+# grid against six tasks would be 216, still inside it.
+name: default
+
+axes:
+  model:
+    # All pullable with `ollama pull` and small enough to run on a 4 vCPU
+    # runner without a GPU. The 7B is the ceiling of what is tolerable there.
+    - qwen2.5-coder:1.5b
+    - qwen2.5-coder:7b
+    - deepseek-coder:1.3b
+  max_steps: [5, 15, 30]
+  prompt_variant: [terse, planned]
+  context_budget: [2048, 8192]
+
+fixed:
+  temperature: 0.0
+  max_tokens: 1024
