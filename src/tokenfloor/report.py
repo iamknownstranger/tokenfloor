@@ -333,8 +333,11 @@ def markdown(results: list[CellResult]) -> str:
 
 
 def _table(rows: list[dict[str, Any]]) -> str:
-    header = "| config | resolved | rate | mean tokens | tokens per resolve | mean steps | stop |"
-    lines = [header, "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+    header = (
+        "| config | resolved | rate | mean tokens | tokens per resolve | mean steps "
+        "| cut off | no action | stop |"
+    )
+    lines = [header, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
     for row in rows:
         per_resolve = row["tokens_per_resolved"]
         stops = ", ".join(f"{k}x{v}" for k, v in sorted(row["stop_reasons"].items()))

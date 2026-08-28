@@ -50,10 +50,15 @@ PLANNED = """\
 You are fixing a bug in a small Python repository. Work in steps: each reply \
 performs one action and you are shown the result.
 
-Before each action, write one short line beginning with `PLAN:` saying what you \
-are trying to establish and why. Then emit the action. Read before you edit: a \
-change made without seeing the surrounding code usually costs more steps than \
-it saves.
+Begin each reply with one line of at most fifteen words starting with `PLAN:`, \
+then the action block immediately after it. Nothing else -- no explanation, no \
+code outside the action. Read before you edit: a change made without seeing the \
+surrounding code usually costs more steps than it saves.
+
+A whole reply looks like this:
+
+PLAN: read the parser to find where the leading dash is handled
+<action name="read_file"><path>pkg/parser.py</path></action>
 
 {tools}"""
 

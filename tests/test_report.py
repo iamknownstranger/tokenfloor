@@ -257,6 +257,36 @@ def test_the_report_names_tasks_that_failed_their_gate():
     assert "broken" in markdown(rows)
 
 
+def test_every_table_row_has_as_many_cells_as_the_header():
+    """Markdown silently drops the extra cells in an over-long row.
+
+    Two columns were added to the rows and the header edit quietly did not
+    apply, so the two most diagnostic numbers in the report -- how often a
+    configuration was cut off, and how often it emitted no action -- rendered as
+    nothing at all. Counting pipes is cheap and catches the whole class.
+    """
+    rows = [cell("t1", "c", resolved=True, tokens=100)]
+    tables = [
+        block for block in markdown(rows).split("\n\n") if block.lstrip().startswith("| config |")
+    ]
+    assert tables, "the report should contain at least one configuration table"
+
+    for table in tables:
+        lines = [line for line in table.splitlines() if line.startswith("|")]
+        widths = {line.count("|") for line in lines}
+        assert len(widths) == 1, f"ragged table: {lines}"
+
+
+def test_the_cut_off_rate_reaches_the_rendered_report():
+    """The number that turned a guess into a diagnosis."""
+    starved = cell("t1", "c", resolved=False, tokens=4000, calls=15)
+    starved.agent.tool_calls = {"<truncated>": 15, "<unparsed>": 15}
+
+    text = markdown([starved])
+    assert "cut off" in text
+    assert "100%" in text
+
+
 def test_the_analysis_is_available_as_data_not_only_as_text():
     rows = [cell("t1", "c", resolved=True, tokens=100)]
     data = build(rows)
