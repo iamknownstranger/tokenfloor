@@ -219,6 +219,67 @@ def test_an_exact_single_line_still_matches_directly(task, box):
     assert '    return token.startswith("-") and not token[1:2].isdigit()' in source
 
 
+def test_a_reply_that_stopped_on_the_closing_tag_still_parses(task, box):
+    """A stop sequence is not included in the reply, so the action loses its tag.
+
+    Closing it back up is what makes the stop sequence usable: without it every
+    reply the server halted for us would parse to nothing.
+    """
+    from tokenfloor.models.base import ModelClient, Reply
+    from tokenfloor.results import Usage
+
+    class Stopping(ModelClient):
+        kind = "stopping"
+        model = "stopping"
+
+        def __init__(self):
+            self.stops = None
+
+        def chat(self, messages, **kwargs):
+            self.stops = kwargs.get("stop")
+            return Reply(
+                content='<action name="finish"><note>done</note>',
+                usage=Usage(prompt_tokens=5, completion_tokens=5, calls=1),
+                done_reason="stop",
+            )
+
+    client = Stopping()
+    outcome = ToolAgent(client, AgentConfig(max_steps=2)).solve(box, task)
+
+    assert client.stops == ["</action>"], "the loop should ask the server to stop there"
+    assert outcome.tool_calls == {"finish": 1}
+
+
+def test_a_truncated_reply_is_never_closed_up_and_acted_on(task, box):
+    """Half a write_file is not a write_file.
+
+    Repairing the tag on a reply that ran out of tokens would parse a
+    half-written file as though it were complete, and then write it.
+    """
+    from tokenfloor.models.base import ModelClient, Reply
+    from tokenfloor.results import Usage
+
+    class CutOff(ModelClient):
+        kind = "cutoff"
+        model = "cutoff"
+
+        def chat(self, messages, **kwargs):
+            return Reply(
+                content=(
+                    '<action name="write_file"><path>flagparse/__init__.py</path>'
+                    "<content>\ndef parse(argv):\n    ret"
+                ),
+                usage=Usage(prompt_tokens=5, completion_tokens=1024, calls=1),
+                done_reason="length",
+            )
+
+    before = box.read_file("flagparse/__init__.py")
+    outcome = ToolAgent(CutOff(), AgentConfig(max_steps=2)).solve(box, task)
+
+    assert outcome.tool_calls == {"<truncated>": 2, "<unparsed>": 2}
+    assert box.read_file("flagparse/__init__.py") == before
+
+
 def test_a_reply_cut_off_at_the_token_limit_says_so(task, box):
     """Otherwise a truncated action is indistinguishable from a rambling model."""
     from tokenfloor.models.base import ModelClient, Reply

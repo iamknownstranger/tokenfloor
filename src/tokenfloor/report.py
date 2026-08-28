@@ -42,6 +42,13 @@ class ConfigSummary:
     duration_s: float = 0.0
     stop_reasons: dict[str, int] = field(default_factory=dict)
     failures: int = 0
+    #: Replies that hit the output token limit before finishing an action, and
+    #: replies that parsed to no action at all. A configuration that truncates
+    #: every reply is not a configuration that failed to solve the task -- it is
+    #: one whose output budget cannot hold an action -- and without this column
+    #: the two are the same row.
+    truncated: int = 0
+    unparsed: int = 0
 
     @property
     def resolve_rate(self) -> float:
@@ -88,6 +95,9 @@ class ConfigSummary:
             "mean_steps": self.mean_steps,
             "mean_partial": round(self.partial / self.tasks, 4) if self.tasks else 0.0,
             "calls": self.calls,
+            "truncated": self.truncated,
+            "unparsed": self.unparsed,
+            "truncation_rate": round(self.truncated / self.calls, 3) if self.calls else 0.0,
             "model_free": self.model_free,
             "stop_reasons": self.stop_reasons,
             "failures": self.failures,
@@ -138,6 +148,8 @@ def summarise(results: list[CellResult]) -> list[ConfigSummary]:
                 partial=sum(cell.grade.partial for cell in graded if cell.grade),
                 duration_s=round(sum(cell.duration_s for cell in graded), 2),
                 stop_reasons=dict(Counter(cell.agent.stop_reason for cell in cells)),
+                truncated=sum(cell.agent.tool_calls.get("<truncated>", 0) for cell in graded),
+                unparsed=sum(cell.agent.tool_calls.get("<unparsed>", 0) for cell in graded),
                 failures=len(cells) - len(graded),
             )
         )
@@ -330,6 +342,7 @@ def _table(rows: list[dict[str, Any]]) -> str:
             f"| `{row['config']}` | {row['resolved']}/{row['tasks']} | "
             f"{row['resolve_rate']:.0%} | {row['mean_tokens']:,.0f} | "
             f"{per_resolve if per_resolve is not None else '--'} | "
-            f"{row['mean_steps']} | {stops} |"
+            f"{row['mean_steps']} | {row['truncation_rate']:.0%} | "
+            f"{row['unparsed']} | {stops} |"
         )
     return "\n".join(lines)

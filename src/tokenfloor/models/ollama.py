@@ -73,6 +73,7 @@ class OllamaClient(ModelClient):
         temperature: float = 0.0,
         num_ctx: int | None = None,
         max_tokens: int | None = None,
+        stop: Sequence[str] | None = None,
         timeout: float = 300.0,
     ) -> Reply:
         options: dict[str, Any] = {"temperature": temperature}
@@ -80,6 +81,11 @@ class OllamaClient(ModelClient):
             options["num_ctx"] = num_ctx
         if max_tokens is not None:
             options["num_predict"] = max_tokens
+        if stop:
+            # Generation halts the moment the action is closed. Everything the
+            # model would have written afterwards is output tokens spent on text
+            # nobody reads -- which is the metric this project is about.
+            options["stop"] = list(stop)
 
         payload = {
             "model": self.model,

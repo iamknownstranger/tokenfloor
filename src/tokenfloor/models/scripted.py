@@ -41,6 +41,7 @@ class ScriptedClient(ModelClient):
         temperature: float = 0.0,
         num_ctx: int | None = None,
         max_tokens: int | None = None,
+        stop: Sequence[str] | None = None,
         timeout: float = 300.0,
     ) -> Reply:
         started = time.monotonic()

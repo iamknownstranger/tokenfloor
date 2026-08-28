@@ -42,6 +42,10 @@ FIELD = re.compile(r"<(?P<key>[a-z_]+)\s*>(?P<value>.*?)</(?P=key)\s*>", re.DOTA
 #: round-trips: the last closing tag is the real one.
 GREEDY_FIELD = "<{key}\\s*>(?P<value>.*)</{key}\\s*>"
 
+#: Generation stops here. The model has said everything that will be acted on,
+#: and whatever it writes next is paid for and discarded.
+STOP = "</action>"
+
 EDIT_ACTIONS = frozenset({"write_file", "replace"})
 KNOWN_ACTIONS = frozenset(
     {"list_files", "read_file", "search", "replace", "write_file", "run_tests", "finish"}
@@ -175,6 +179,7 @@ class ToolAgent:
                     temperature=config.temperature,
                     num_ctx=config.context_budget,
                     max_tokens=config.max_tokens,
+                    stop=[STOP],
                     timeout=min(config.wall_timeout, 600.0),
                 )
             except ModelError as exc:
@@ -191,7 +196,7 @@ class ToolAgent:
             if cut_off:
                 tool_calls["<truncated>"] = tool_calls.get("<truncated>", 0) + 1
 
-            action = parse_action(reply.content)
+            action = parse_action(_repair(reply.content) if not cut_off else reply.content)
             if action is None:
                 self.transcript.append(Message("user", TRUNCATED if cut_off else NO_ACTION))
                 tool_calls["<unparsed>"] = tool_calls.get("<unparsed>", 0) + 1
@@ -376,6 +381,20 @@ class ToolAgent:
         if result.timed_out:
             return "The tests timed out."
         return result.tail(40) or "The tests produced no output."
+
+
+def _repair(content: str) -> str:
+    """Put back the closing tag the stop sequence consumed.
+
+    A server that halts on a stop sequence does not include it in the reply, so
+    a perfectly good action arrives without its closing tag and parses to
+    nothing. Only done here for replies that ended normally: a reply cut off at
+    the token limit is also missing its tag, and closing that one would parse a
+    half-written file as if it were complete.
+    """
+    if "<action" in content and STOP not in content:
+        return content + STOP
+    return content
 
 
 def _match_ignoring_indent(text: str, old: str):

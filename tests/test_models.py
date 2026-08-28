@@ -86,6 +86,20 @@ def test_the_request_carries_the_configured_context_window():
     assert seen["messages"] == [{"role": "user", "content": "x"}]
 
 
+def test_a_stop_sequence_is_passed_through():
+    """Generation halts at the closing tag, so nothing is paid for after it."""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json=CHAT_BODY)
+
+    client_for(handler).chat([Message("user", "x")], stop=["</action>"])
+    assert seen["options"]["stop"] == ["</action>"]
+
+
 def test_an_http_error_says_which_server_and_what_it_said():
     client = client_for(lambda request: httpx.Response(500, text="model runner crashed"))
     with pytest.raises(ModelError, match="500"):

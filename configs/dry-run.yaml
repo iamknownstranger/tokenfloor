@@ -6,6 +6,9 @@
 # every one of them ended at the step budget with the source untouched and the
 # run said nothing about the configuration. A dry run should exercise the
 # machinery on settings that have some chance of finishing.
+#
+# 256 output tokens rather than 1024: at 1024 the model wrote past the limit
+# every time and never completed an action.
 name: dry-run
 
 axes:
@@ -16,4 +19,4 @@ axes:
 
 fixed:
   temperature: 0.0
-  max_tokens: 1024
+  max_tokens: 256
