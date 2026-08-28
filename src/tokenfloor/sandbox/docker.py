@@ -196,7 +196,11 @@ class DockerSandbox(Sandbox):
         tree: dict[str, bytes] = {}
         with tarfile.open(fileobj=io.BytesIO(done.stdout), mode="r|") as archive:
             for member in archive:
-                relative = member.name.lstrip("./")
+                # removeprefix, not lstrip: lstrip takes a set of characters, so
+                # "./.pytest_cache/x" became "pytest_cache/x" -- every dotfile
+                # silently lost its leading dot, which also defeated the ignore
+                # list that was supposed to keep it out of the diff.
+                relative = member.name.removeprefix("./")
                 if not member.isfile() or not relative or is_ignored(relative, ignore):
                     continue
                 handle = archive.extractfile(member)

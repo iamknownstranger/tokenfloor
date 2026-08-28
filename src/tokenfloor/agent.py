@@ -52,6 +52,16 @@ NO_ACTION = (
     '<action name="read_file"><path>path/to/file.py</path></action>'
 )
 
+#: A reply cut off at the token limit has no closing tag, so it parses to
+#: nothing and looks identical to a model that rambled. Saying which it was
+#: costs nothing and is the difference between "raise max_tokens" and "this
+#: model cannot drive the protocol".
+TRUNCATED = (
+    "Your reply was cut off at the output token limit before the action was "
+    "complete. Use `replace` rather than `write_file`: it sends only the lines "
+    "that change."
+)
+
 #: Small models loop. Left alone, one will spend an entire step budget calling
 #: `list_files` and reading the same answer each time -- which measures the
 #: model's willingness to repeat itself rather than its ability to fix a bug.
@@ -177,9 +187,13 @@ class ToolAgent:
             steps += 1
             self.transcript.append(Message("assistant", reply.content))
 
+            cut_off = reply.done_reason == "length"
+            if cut_off:
+                tool_calls["<truncated>"] = tool_calls.get("<truncated>", 0) + 1
+
             action = parse_action(reply.content)
             if action is None:
-                self.transcript.append(Message("user", NO_ACTION))
+                self.transcript.append(Message("user", TRUNCATED if cut_off else NO_ACTION))
                 tool_calls["<unparsed>"] = tool_calls.get("<unparsed>", 0) + 1
                 continue
 
@@ -288,6 +302,16 @@ class ToolAgent:
         return f"Unknown action {action.name!r}.", False
 
     def _replace(self, sandbox: Sandbox, args: dict[str, str]) -> tuple[str, bool]:
+        """Replace one block, forgiving indentation but never ambiguity.
+
+        Requiring a byte-exact ``old`` sounds like the safe choice and is not:
+        a small model reproduces the words and gets the leading spaces wrong, so
+        every edit fails and the run measures its whitespace fidelity. Matching
+        line-by-line on stripped text, and only when exactly one window matches,
+        forgives that without ever guessing which block was meant. The
+        replacement is re-indented by the difference, so the result is what the
+        model intended rather than what it typed.
+        """
         path = args.get("path", "")
         old = args.get("old", "")
         new = args.get("new", "")
@@ -295,21 +319,41 @@ class ToolAgent:
             return "replace needs a non-empty <old> block.", False
 
         current = sandbox.read_file(path).decode("utf-8", "replace")
-        if old not in current:
+
+        if old in current:
+            if current.count(old) > 1:
+                return (
+                    f"<old> appears {current.count(old)} times in {path}; include enough "
+                    "surrounding lines to make it unique.",
+                    False,
+                )
+            sandbox.write_file(path, current.replace(old, new, 1).encode())
+            return f"Replaced one occurrence in {path}.", True
+
+        block = _match_ignoring_indent(current, old)
+        if block is None:
             return (
-                f"<old> was not found verbatim in {path}. Read the file and copy the "
-                "text exactly, including indentation.",
+                f"<old> was not found in {path}, even ignoring indentation. Read the "
+                "file and copy the lines you mean to change.",
                 False,
             )
-        occurrences = current.count(old)
-        if occurrences > 1:
+        if block == "ambiguous":
             return (
-                f"<old> appears {occurrences} times in {path}; include enough "
+                f"<old> matches more than one place in {path}; include enough "
                 "surrounding lines to make it unique.",
                 False,
             )
-        sandbox.write_file(path, current.replace(old, new, 1).encode())
-        return f"Replaced one occurrence in {path}.", True
+
+        start, end, shift = block
+        lines = current.splitlines(keepends=True)
+        replacement = _reindent(new, shift)
+        updated = "".join(lines[:start]) + replacement + "".join(lines[end:])
+        sandbox.write_file(path, updated.encode())
+        return (
+            f"Replaced one occurrence in {path} (matched ignoring indentation; the "
+            "replacement was indented to match).",
+            True,
+        )
 
     def _search(self, sandbox: Sandbox, query: str) -> str:
         if not query:
@@ -325,11 +369,60 @@ class ToolAgent:
 
     def _run_tests(self, sandbox: Sandbox, task: Task, path: str) -> str:
         """Run the visible tests. The graded ones are not in the tree."""
-        argv = [*task.test.command, *([path] if path else [])]
+        # Without no:cacheprovider pytest writes .pytest_cache into the working
+        # tree, and the agent gets credited with creating it.
+        argv = [*task.test.command, "-p", "no:cacheprovider", *([path] if path else [])]
         result = sandbox.exec(argv, timeout=self.config.test_timeout)
         if result.timed_out:
             return "The tests timed out."
         return result.tail(40) or "The tests produced no output."
+
+
+def _match_ignoring_indent(text: str, old: str):
+    """Locate ``old`` in ``text`` comparing lines with their indentation stripped.
+
+    Returns ``(start, end, shift)`` -- the matching line range and how far the
+    source is indented relative to what the model wrote -- or ``None`` for no
+    match, or ``"ambiguous"`` for more than one. Ambiguity is never resolved by
+    picking the first: an edit applied to the wrong block is worse than an edit
+    that did not happen, because it still grades.
+    """
+    wanted = [line.strip() for line in old.splitlines()]
+    if not wanted:
+        return None
+    lines = text.splitlines(keepends=True)
+    stripped = [line.strip() for line in lines]
+
+    hits = [
+        index
+        for index in range(len(lines) - len(wanted) + 1)
+        if stripped[index : index + len(wanted)] == wanted
+    ]
+    if not hits:
+        return None
+    if len(hits) > 1:
+        return "ambiguous"
+
+    start = hits[0]
+    shift = _indent(lines[start]) - _indent(old.splitlines()[0])
+    return start, start + len(wanted), shift
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _reindent(text: str, shift: int) -> str:
+    """Shift every line by ``shift`` spaces, never past column zero."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            out.append("")
+        elif shift >= 0:
+            out.append(" " * shift + line)
+        else:
+            out.append(line[min(-shift, _indent(line)) :])
+    return "\n".join(out) + "\n"
 
 
 def _listing(sandbox: Sandbox, subdir: str = "", limit: int = 200) -> str:

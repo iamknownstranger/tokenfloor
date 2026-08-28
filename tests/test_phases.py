@@ -185,6 +185,22 @@ def test_running_no_selectors_is_a_programming_error(task, box, prepared):
         run_tests(box, task, [])
 
 
+def test_a_module_the_agent_broke_reports_error_not_missing(task, box, prepared):
+    """pytest reports an import failure against the file, not each test in it.
+
+    Which is what happens when an agent leaves the module unparseable -- a real
+    run wrote a markdown fence into the source. Calling that MISSING would
+    conflate "the agent broke the code" with "the task names a test that does
+    not exist", and only the second is a problem with the task.
+    """
+    broken = Changeset(written={"flagparse/__init__.py": b"```python\ndef parse(argv):\n"})
+    verdict = grade(task, box, prepared, broken)
+
+    assert not verdict.resolved
+    assert set(verdict.fail_to_pass.values()) == {"ERROR"}
+    assert set(verdict.pass_to_pass.values()) == {"ERROR"}
+
+
 # -- withholding ---------------------------------------------------------
 
 

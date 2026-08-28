@@ -154,7 +154,93 @@ def test_a_replace_that_does_not_match_is_told_so_rather_than_silently_dropped(t
     agent.solve(box, task)
 
     observation = agent.transcript[3].content
-    assert "not found verbatim" in observation
+    assert "not found in" in observation
+
+
+def test_replace_forgives_indentation_on_a_multi_line_block(task, box):
+    """A single line already matched as a substring; a block did not.
+
+    A model that reproduces two lines correctly and indents them at column zero
+    used to get nothing, because the newline between them carried the original
+    indentation and broke the exact match. Real fixes are blocks, so that was
+    most of them.
+    """
+    box.write_file("m.py", b"def f():\n    a = 1\n    b = 2\n    return a + b\n")
+    sloppy = (
+        '<action name="replace"><path>m.py</path>'
+        "<old>\na = 1\nb = 2</old><new>\na = 10\nb = 20</new></action>"
+    )
+    agent = ToolAgent(ScriptedClient([sloppy, FINISH]))
+    outcome = agent.solve(box, task)
+
+    assert "ignoring indentation" in agent.transcript[3].content
+    assert outcome.stop_reason == "finished", "that was a real edit"
+    assert box.read_file("m.py").decode() == "def f():\n    a = 10\n    b = 20\n    return a + b\n"
+
+
+def test_a_block_that_matches_two_places_is_refused_rather_than_guessed(task, box):
+    """An edit applied to the wrong block is worse than one that did not happen.
+
+    It still grades.
+    """
+    box.write_file(
+        "dup.py",
+        b"def a():\n    x = 1\n    y = 2\n\ndef b():\n        x = 1\n        y = 2\n",
+    )
+    ambiguous = (
+        '<action name="replace"><path>dup.py</path>'
+        "<old>\nx = 1\ny = 2</old><new>\nx = 9\ny = 9</new></action>"
+    )
+    before = box.read_file("dup.py")
+    agent = ToolAgent(ScriptedClient([ambiguous, FINISH]))
+    agent.solve(box, task)
+
+    assert "more than one place" in agent.transcript[3].content
+    assert box.read_file("dup.py") == before, "an ambiguous edit must change nothing"
+
+
+def test_an_exact_single_line_still_matches_directly(task, box):
+    """The common case never reaches the tolerant path."""
+    agent = ToolAgent(
+        ScriptedClient(
+            [
+                '<action name="replace"><path>flagparse/__init__.py</path>'
+                '<old>return token.startswith("-")</old>'
+                '<new>return token.startswith("-") and not token[1:2].isdigit()</new>'
+                "</action>",
+                FINISH,
+            ]
+        )
+    )
+    agent.solve(box, task)
+
+    assert "Replaced one occurrence" in agent.transcript[3].content
+    source = box.read_file("flagparse/__init__.py").decode()
+    assert '    return token.startswith("-") and not token[1:2].isdigit()' in source
+
+
+def test_a_reply_cut_off_at_the_token_limit_says_so(task, box):
+    """Otherwise a truncated action is indistinguishable from a rambling model."""
+    from tokenfloor.models.base import ModelClient, Reply
+    from tokenfloor.results import Usage
+
+    class Truncating(ModelClient):
+        kind = "truncating"
+        model = "truncating"
+
+        def chat(self, messages, **kwargs):
+            return Reply(
+                content='<action name="write_file"><path>x.py</path><content>',
+                usage=Usage(prompt_tokens=5, completion_tokens=1024, calls=1),
+                done_reason="length",
+            )
+
+    agent = ToolAgent(Truncating(), AgentConfig(max_steps=2))
+    outcome = agent.solve(box, task)
+
+    assert outcome.tool_calls["<truncated>"] == 2
+    assert outcome.tool_calls["<unparsed>"] == 2
+    assert "cut off at the output token limit" in agent.transcript[3].content
 
 
 def test_an_ambiguous_replace_is_refused(task, box):

@@ -81,11 +81,29 @@ def test_listing_returns_relative_paths(sandbox):
     assert set(sandbox.list_files()) == set(TREE)
 
 
+def test_dotfiles_keep_their_dot(sandbox):
+    """A tar member arrives as "./.gitignore".
+
+    Stripping that prefix with lstrip("./") strips *characters*, so every
+    dotfile came back named without its dot -- which corrupts the file and,
+    worse, defeats the ignore list, so `.pytest_cache` reappeared as
+    `pytest_cache` and was credited to the agent.
+    """
+    payload = {".gitignore": b"*.pyc\n", ".config/settings.ini": b"[a]\n", "plain.txt": b"x"}
+    sandbox.put_tree(payload)
+
+    assert sandbox.get_tree() == payload
+    assert set(sandbox.list_files()) == set(payload)
+
+
 def test_build_residue_is_not_part_of_the_tree(sandbox):
     """Otherwise a stale .pyc shows up as the agent's work."""
     sandbox.put_tree(TREE)
     sandbox.write_file("pkg/__pycache__/x.cpython-311.pyc", b"junk")
-    assert "pkg/__pycache__/x.cpython-311.pyc" not in sandbox.get_tree()
+    sandbox.write_file(".pytest_cache/v/cache/nodeids", b"[]")
+    tree = sandbox.get_tree()
+    assert "pkg/__pycache__/x.cpython-311.pyc" not in tree
+    assert not any(name.startswith(".pytest_cache") for name in tree)
 
 
 def test_a_command_reports_its_streams_and_code(sandbox):

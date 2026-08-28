@@ -75,8 +75,18 @@ class TestReport:
         A selector pytest never reported on is ``MISSING`` -- typically a typo
         in the task, or a test file that was withheld and not put back. It is
         never silently treated as a pass.
+
+        A file that fails to import is reported by pytest against the file
+        rather than against each test in it, which is exactly what happens when
+        an agent breaks the module under test. That is an ``ERROR`` for every
+        selector in the file, not a missing one: the difference is between "the
+        task names a test that does not exist" and "the agent broke the code",
+        and only the first is a problem with the task.
         """
-        return self.statuses.get(selector, MISSING)
+        if selector in self.statuses:
+            return self.statuses[selector]
+        file = selector.split("::", 1)[0]
+        return self.statuses.get(file, MISSING)
 
     def statuses_for(self, selectors: Sequence[str]) -> dict[str, str]:
         return {selector: self.status(selector) for selector in selectors}
