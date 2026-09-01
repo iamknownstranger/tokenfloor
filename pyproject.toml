@@ -14,6 +14,11 @@ dependencies = [
 [project.scripts]
 tokenfloor = "tokenfloor.cli:app"
 
+[project.optional-dependencies]
+# Only needed for the `solari` sandbox backend. Nobody should need a paid
+# SDK installed to run the rest of the test suite.
+solari = ["solari-sandbox>=0.2"]
+
 [dependency-groups]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
@@ -28,6 +33,7 @@ packages = ["src/tokenfloor"]
 testpaths = ["tests"]
 markers = [
     "requires_docker: needs a live Docker daemon",
+    "requires_solari: needs a live Solari account (SOLARI_API_KEY, SOLARI_BASE_URL)",
     "requires_ollama: needs a reachable Ollama server",
 ]
 

@@ -45,7 +45,9 @@ def validate(
     gate: bool = typer.Option(
         False, help="Also run each task's baseline gate. Slower, and the real check."
     ),
-    sandbox: str = typer.Option("local", help="Backend to run the gate in."),
+    sandbox: str = typer.Option(
+        "local", help="local | docker | solari. Backend to run the gate in."
+    ),
     ids: bool = typer.Option(False, help="Print matching task ids, one per line, and stop."),
 ) -> None:
     """Check the task files load, and optionally that they are solvable as specified."""
@@ -155,7 +157,7 @@ def run(
     solver: str = typer.Option(
         "agent", help="agent | golden | noop. The last two involve no model."
     ),
-    sandbox: str = typer.Option("local", help="local | docker."),
+    sandbox: str = typer.Option("local", help="local | docker | solari."),
     ollama_host: str = typer.Option(DEFAULT_HOST, help="Where Ollama is listening."),
     out: Path = typer.Option(RESULTS, help="Directory to write the result JSON into."),
 ) -> None:

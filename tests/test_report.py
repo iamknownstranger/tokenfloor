@@ -19,6 +19,15 @@ from tokenfloor.report import (
 )
 from tokenfloor.results import AgentOutcome, CellResult, Grade, Usage
 
+#: A contained backend by default -- most tests are not about the sandbox
+#: axis at all, and should keep testing exactly what they tested before it
+#: existed.
+CONTAINED = {"kind": "docker", "isolation": "container: seccomp+netns", "network_isolated": True}
+#: A backend that runs the agent with the network open -- `local` is the real
+#: one, not a hypothetical, which is the point: every result this project has
+#: produced on a machine without a daemon came from here.
+UNCONTAINED = {"kind": "local", "isolation": "none", "network_isolated": False}
+
 
 def cell(
     task: str,
@@ -31,6 +40,7 @@ def cell(
     calls: int = 3,
     status: str = "graded",
     values: dict | None = None,
+    sandbox: dict | None = None,
 ) -> CellResult:
     return CellResult(
         task_id=task,
@@ -38,6 +48,7 @@ def cell(
         config_name=config,
         config=values or {},
         status=status,  # type: ignore[arg-type]
+        sandbox=sandbox if sandbox is not None else CONTAINED,
         agent=AgentOutcome(
             steps=steps,
             stop_reason="finished",
@@ -115,6 +126,21 @@ def test_a_sweep_where_nothing_ran_says_so_rather_than_reporting_zeros():
     text = markdown([dead])
     assert "never reached the model" in text
     assert "ollama did not answer" in text
+
+
+def test_backends_are_never_pooled_either():
+    """A resolve inside a container and a resolve on a bare host answer
+    different questions in exactly the way a tier-1 zero and a tier-3 zero do.
+    Blending their token counts into one row would produce a number that
+    describes neither backend and misattributes the difference to noise."""
+    rows = summarise(
+        [
+            cell("t1", "c", resolved=True, tokens=100, sandbox=CONTAINED),
+            cell("t1", "c", resolved=True, tokens=900, sandbox=UNCONTAINED),
+        ]
+    )
+    assert len(rows) == 2
+    assert {row.total_tokens for row in rows} == {100, 900}
 
 
 def test_the_cost_of_a_success_is_none_when_there_were_none():
@@ -205,6 +231,23 @@ def test_a_solver_that_never_called_a_model_cannot_be_the_answer():
     assert [row.config_name for row in rows if row.model_free] == ["golden"]
 
 
+def test_an_uncontained_resolve_cannot_be_the_answer():
+    """This repository is public, so its fixtures and their golden patches are
+    on the internet: a resolve obtained with egress open cannot be told apart
+    from one obtained by fetching the answer, no matter how good the row looks
+    otherwise. The contained twin, identical in every other respect, must still
+    be allowed to answer."""
+    rows = summarise(
+        [
+            cell("t1", "open", resolved=True, tokens=100, sandbox=UNCONTAINED),
+            cell("t1", "sealed", resolved=True, tokens=100, sandbox=CONTAINED),
+        ]
+    )
+    answer = cheapest_resolving(rows)
+    assert answer is not None
+    assert answer.config_name == "sealed"
+
+
 # -- axis effects --------------------------------------------------------
 
 
@@ -292,7 +335,39 @@ def test_the_analysis_is_available_as_data_not_only_as_text():
     data = build(rows)
     assert data["cells"] == 1
     assert data["total_tokens"] == 100
-    assert data["tiers"][1]["cheapest_full_resolve"]["config"] == "c"
+    assert data["tiers"]["1/docker"]["cheapest_full_resolve"]["config"] == "c"
+
+
+def test_an_uncontained_section_carries_the_egress_caveat():
+    """A reader skimming straight to the headline number must be stopped and
+    told that this particular section cannot supply it -- the sentence is the
+    only thing standing between a resolve here and a resolve mistaken for the
+    answer."""
+    rows = [cell("t1", "c", resolved=True, tokens=100, sandbox=UNCONTAINED)]
+    text = markdown(rows)
+    assert "cannot be told apart from a fetched answer" in text
+
+
+def test_a_contained_section_does_not_carry_the_egress_caveat():
+    """A caveat printed next to every section trains readers to skip past it;
+    it has to be absent exactly where the backend actually could stop the
+    agent reaching the network, or it stops meaning anything."""
+    rows = [cell("t1", "c", resolved=True, tokens=100, sandbox=CONTAINED)]
+    text = markdown(rows)
+    assert "cannot be told apart from a fetched answer" not in text
+
+
+def test_section_headings_name_the_backend():
+    """The same tier run on two backends produces two sections; a heading that
+    doesn't say which backend it is would make them look like duplicates or,
+    worse, like one section that silently changed its numbers."""
+    rows = [
+        cell("t1", "c", resolved=True, tokens=100, sandbox=CONTAINED),
+        cell("t2", "c", resolved=True, tokens=100, sandbox=UNCONTAINED),
+    ]
+    text = markdown(rows)
+    assert f"on `{CONTAINED['kind']}`" in text
+    assert f"on `{UNCONTAINED['kind']}`" in text
 
 
 def test_a_report_over_no_results_does_not_crash():

@@ -26,10 +26,16 @@ from .results import CellResult
 
 @dataclass(frozen=True)
 class ConfigSummary:
-    """One configuration's behaviour across the tasks of one tier."""
+    """One configuration's behaviour across the tasks of one tier, on one backend."""
 
     tier: int
     config_name: str
+    #: Which sandbox produced these numbers, and whether it could actually stop
+    #: the agent reaching the network. Part of the row's identity rather than a
+    #: label on it: a run in a container and a run on a bare host answer
+    #: different questions, and averaging them answers neither.
+    sandbox_kind: str = "unknown"
+    contained: bool = False
     values: dict[str, Any] = field(default_factory=dict)
     tasks: int = 0
     resolved: int = 0
@@ -85,6 +91,8 @@ class ConfigSummary:
         return {
             "tier": self.tier,
             "config": self.config_name,
+            "sandbox": self.sandbox_kind,
+            "contained": self.contained,
             "values": self.values,
             "tasks": self.tasks,
             "resolved": self.resolved,
@@ -104,8 +112,18 @@ class ConfigSummary:
         }
 
 
+def _kind(result: CellResult) -> str:
+    return str(result.sandbox.get("kind", "unknown"))
+
+
 def summarise(results: list[CellResult]) -> list[ConfigSummary]:
-    """Aggregate cells into one row per (tier, configuration).
+    """Aggregate cells into one row per (tier, sandbox, configuration).
+
+    The sandbox is part of the key, not a column. We already refuse to pool
+    tiers, because a zero on SWE-bench Pro and a zero on a synthetic task mean
+    different things; a number from a backend that could not stop the agent
+    reaching the network differs from a contained one in exactly the same way,
+    and averaging the two produces a figure that describes neither run.
 
     Cells that never produced a verdict -- a broken task, a harness fault --
     are counted in ``failures`` and excluded from the rates. Letting them count
@@ -126,17 +144,19 @@ def summarise(results: list[CellResult]) -> list[ConfigSummary]:
             return False
         return not (cell.agent.stop_reason == "error" and cell.agent.usage.calls == 0)
 
-    grouped: dict[tuple[int, str], list[CellResult]] = defaultdict(list)
+    grouped: dict[tuple[int, str, str], list[CellResult]] = defaultdict(list)
     for result in results:
-        grouped[(result.tier, result.config_name)].append(result)
+        grouped[(result.tier, _kind(result), result.config_name)].append(result)
 
     summaries: list[ConfigSummary] = []
-    for (tier, config_name), cells in sorted(grouped.items()):
+    for (tier, sandbox_kind, config_name), cells in sorted(grouped.items()):
         graded = [cell for cell in cells if counts(cell)]
         summaries.append(
             ConfigSummary(
                 tier=tier,
                 config_name=config_name,
+                sandbox_kind=sandbox_kind,
+                contained=bool(cells[0].sandbox.get("network_isolated")),
                 values=cells[0].config,
                 tasks=len(graded),
                 resolved=sum(1 for cell in graded if cell.resolved),
@@ -191,9 +211,18 @@ def cheapest_resolving(summaries: list[ConfigSummary], *, minimum_rate: float = 
     Rows that never called a model are excluded. The golden solver resolves
     everything for zero tokens by construction, and letting it answer the
     question would make the report a tautology.
+
+    So are rows from a backend that could not stop the agent reaching the
+    network. This repository is public, so its fixtures and their golden patches
+    are on the internet: a resolve obtained with egress open cannot be told apart
+    from one obtained by fetching the answer. Those rows stay in the tables,
+    where they are still informative -- they just cannot be the claim the report
+    makes.
     """
     qualifying = [
-        s for s in summaries if s.resolve_rate >= minimum_rate and s.tasks and not s.model_free
+        s
+        for s in summaries
+        if s.resolve_rate >= minimum_rate and s.tasks and not s.model_free and s.contained
     ]
     if not qualifying:
         return None
@@ -233,20 +262,32 @@ def axis_effects(summaries: list[ConfigSummary]) -> dict[str, dict[str, dict[str
 def build(results: list[CellResult]) -> dict[str, Any]:
     """The whole analysis, as data. The Markdown is a view of this."""
     summaries = summarise(results)
-    by_tier: dict[int, list[ConfigSummary]] = defaultdict(list)
+    # One section per (tier, backend). Splitting here rather than filtering
+    # afterwards means the frontier, the axis effects and the answer are each
+    # computed over rows that are actually comparable.
+    sections: dict[tuple[int, str], list[ConfigSummary]] = defaultdict(list)
     for summary in summaries:
-        by_tier[summary.tier].append(summary)
+        sections[(summary.tier, summary.sandbox_kind)].append(summary)
 
     tiers = {}
-    for tier, rows in sorted(by_tier.items()):
+    for (tier, kind), rows in sorted(sections.items()):
         answer = cheapest_resolving(rows)
-        tiers[tier] = {
+        tiers[f"{tier}/{kind}"] = {
+            "tier": tier,
+            "sandbox": kind,
+            "contained": rows[0].contained,
             "configs": [row.to_dict() for row in sorted(rows, key=lambda r: r.mean_tokens)],
             "frontier": [row.to_dict() for row in pareto_frontier(rows)],
             "cheapest_full_resolve": answer.to_dict() if answer else None,
             "model_free": [row.config_name for row in rows if row.model_free],
             "axis_effects": axis_effects(rows),
-            "tasks": sorted({r.task_id for r in results if r.tier == tier}),
+            "tasks": sorted(
+                {
+                    r.task_id
+                    for r in results
+                    if r.tier == tier and str(r.sandbox.get("kind", "unknown")) == kind
+                }
+            ),
         }
 
     return {
@@ -293,8 +334,16 @@ def markdown(results: list[CellResult]) -> str:
             f"`{data['first_agent_error']}`"
         )
 
-    for tier, section in data["tiers"].items():
-        out += ["", f"## {TIER_NAMES.get(tier, f'tier {tier}')}", ""]
+    for section in data["tiers"].values():
+        tier, kind = section["tier"], section["sandbox"]
+        out += ["", f"## {TIER_NAMES.get(tier, f'tier {tier}')} on `{kind}`", ""]
+        if not section["contained"]:
+            out.append(
+                f"_The `{kind}` backend cannot stop a command reaching the network, and "
+                "this repository is public, so a resolve here cannot be told apart from a "
+                "fetched answer. These rows are reported but cannot be the answer._"
+            )
+            out.append("")
         answer = section["cheapest_full_resolve"]
         if answer:
             out.append(
@@ -303,8 +352,8 @@ def markdown(results: list[CellResult]) -> str:
             )
         else:
             out.append(
-                "**No configuration resolved every task at this tier.** The frontier "
-                "below is still informative, but nothing here is an answer yet."
+                "**No configuration resolved every task here.** The frontier below is "
+                "still informative, but nothing here is an answer yet."
             )
 
         if section["model_free"]:

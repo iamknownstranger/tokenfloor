@@ -1,22 +1,45 @@
-"""One suite both sandbox backends must pass.
+"""One suite every sandbox backend must pass.
 
-Written against the interface and parametrised over the implementations, so a
-backend cannot quietly grow behaviour the other lacks. That matters more than
+Written against the interface and parametrised over the implementations, so no
+backend can quietly grow behaviour the others lack. That matters more than
 usual here: the cheap backend is the one everything is developed against, and
 without a shared suite the abstraction ends up shaped around it and the
 container path only gets exercised for the first time in CI.
 
-The docker cases skip when no daemon answers -- which is the case in the
-development container -- and run for real on a runner.
+It is also the whole reason a third backend could be added without reshaping
+anything: a vendor SDK either passes the tests the others pass or it does not
+belong behind this interface.
+
+Cases skip when their backend is not present -- docker with no daemon, solari
+with no API key, both of which is the case in the development container -- and
+run for real where it is.
 """
 
 from __future__ import annotations
+
+import functools
+import socket
 
 import pytest
 
 from tokenfloor.sandbox import SandboxError, available, open_sandbox
 
-BACKENDS = ["local", "docker"]
+BACKENDS = ["local", "docker", "solari"]
+
+#: Opens a raw socket to a public resolver. Raw rather than HTTPS, because a
+#: proxy on the machine would answer an HTTPS request and tell us nothing about
+#: whether the sandbox itself is contained.
+PROBE = ["python", "-c", "import socket; socket.create_connection(('1.1.1.1', 53), 3)"]
+
+
+@functools.lru_cache(maxsize=1)
+def host_can_reach_the_internet() -> bool:
+    """Whether the containment probe can prove anything on this machine."""
+    try:
+        socket.create_connection(("1.1.1.1", 53), 3).close()
+    except OSError:
+        return False
+    return True
 
 
 @pytest.fixture(params=BACKENDS)
@@ -148,30 +171,38 @@ def test_every_backend_states_what_it_isolates(sandbox):
     assert isinstance(described["network_isolated"], bool)
 
 
-def test_only_the_container_claims_network_isolation(sandbox):
-    """The claim is checkable, so it is checked rather than trusted."""
-    if sandbox.kind == "local":
-        assert sandbox.enforces_network_isolation is False
-    else:
-        assert sandbox.enforces_network_isolation is True
+def test_a_backend_that_claims_containment_is_actually_contained(sandbox):
+    """The claim is checkable, so it is checked rather than trusted.
+
+    Only one direction of this is worth asserting, and it is the one that can
+    do damage: a backend that claims containment and is not contained lets an
+    agent fetch the answer while every result it produces vouches for the run.
+    A backend that claims nothing needs no proof, and asserting that it *can*
+    reach the network would test the machine running the suite rather than the
+    backend.
+
+    Comparing ``describe()`` against ``enforces_network_isolation`` would be a
+    tautology -- ``describe()`` is built from that attribute -- so this reaches
+    for a real socket instead.
+    """
+    if not sandbox.enforces_network_isolation:
+        pytest.skip(f"{sandbox.kind} claims no containment, so there is nothing to disprove")
+    if not host_can_reach_the_internet():
+        # Without this the test asserts nothing: on a machine with no raw
+        # egress the probe fails inside any sandbox, contained or not, and a
+        # backend that lied would pass. A vacuous pass is worse than a skip
+        # because it is indistinguishable from a real one.
+        pytest.skip("this machine has no raw egress, so the probe cannot prove anything")
+
+    result = sandbox.exec(PROBE, timeout=30)
+    assert not result.ok, (
+        f"{sandbox.kind} claims network isolation but a command inside it reached the internet"
+    )
 
 
 def test_an_unknown_backend_is_refused():
     with pytest.raises(SandboxError, match="unknown sandbox backend"):
         open_sandbox("podman")
-
-
-@pytest.mark.requires_docker
-def test_the_container_really_has_no_network():
-    """The property the whole benchmark rests on, asserted rather than assumed."""
-    if not available("docker"):
-        pytest.skip("no docker daemon on this machine")
-    with open_sandbox("docker", network=False) as box:
-        result = box.exec(
-            ["python", "-c", "import socket; socket.create_connection(('1.1.1.1', 53), 3)"],
-            timeout=30,
-        )
-    assert not result.ok, "an offline container reached the network"
 
 
 @pytest.mark.requires_docker
