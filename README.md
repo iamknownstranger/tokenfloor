@@ -1,130 +1,142 @@
 # tokenfloor
 
+[![ci](https://github.com/iamknownstranger/tokenfloor/actions/workflows/ci.yml/badge.svg)](https://github.com/iamknownstranger/tokenfloor/actions/workflows/ci.yml)
+[![licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](LICENSE)
+[![python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+
 **For a given coding task, which agent configuration solves it using the fewest
 tokens?**
 
 That question is normally unanswerable, because nobody measures it. Agent
 configurations get chosen by folklore — use the big model, give it fifty steps —
-and the token cost of that choice is invisible. tokenfloor runs a full grid of
-agent configurations in parallel on free GitHub Actions runners, grades each one
-against a task's hidden tests, records exactly what each spent, and computes the
-Pareto frontier of tokens against tasks resolved.
+and the token cost of that choice is invisible. tokenfloor runs a grid of agent
+configurations in parallel on free GitHub Actions runners, grades each against a
+task's hidden tests, records exactly what each spent, and computes the Pareto
+frontier of tokens against tasks resolved.
 
 The output is a concrete claim: *this task is solvable at N tokens with
 configuration X.*
 
-```
-tokenfloor validate --gate           # every task is well specified
-tokenfloor grid --tier 1             # expand the sweep into a job matrix
-tokenfloor run --task synth-argparse-001 --config cb2048-ms15-mqwen25coder15b-pvterse
-tokenfloor report results/raw        # the frontier, per tier
+## Status
+
+**0.1.0, alpha.** The useful question is not what it promises but what has
+actually run.
+
+| | |
+| --- | --- |
+| Works, covered by tests | task schema; the five grading phases; the grading truth table, pinned at both ends by a golden-patch solver and a no-op solver; `local` and `docker` backends; grid expansion with the 256-job guard; the Pareto report; the Ollama client with server-reported token accounting |
+| Works, but thin | tier 1 ships two synthetic tasks |
+| Not implemented | the tier-2 loader; tier 3 (`swebench_pro`) raises a clear "not wired up yet" rather than silently grading nothing |
+| Never run against the live service | the `solari` backend — no API key has ever been used against it, so treat it as unproven rather than working |
+| **Never achieved** | **no configuration has yet resolved a task with a real model** |
+
+That last row is the honest headline. The best observed run is a 1.5B model
+making real edits and finishing of its own accord, unresolved. The frontier is
+empty, and the fair reading is that the harness is ready and the models tried so
+far are not.
+
+Two measurements did survive. Halting generation at the closing action tag cut
+mean tokens per cell from **46,494 to 8,196**; and under the `planned` prompt a
+1.5B model hit the output-token limit on **100% of replies**, at 256 and 1024
+alike, so the limit was never the cause. Both are reported by the harness itself
+rather than discovered by reading logs.
+
+## Quickstart
+
+Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). No model and no
+Docker daemon needed.
+
+```bash
+uv sync --group dev
+
+# every shipped task is well specified: f2p fails and p2p passes on a clean tree
+uv run tokenfloor validate --gate
+
+# the known-good patch must grade as resolved -- if this fails, nothing
+# downstream means anything
+uv run tokenfloor run --task synth-argparse-001 --solver golden
+uv run tokenfloor report results/raw
 ```
 
-## How a cell is graded
+With [Ollama](https://ollama.com) on `localhost:11434`:
 
-One cell is one (task, configuration) pair, and it runs five phases in an order
-chosen so that each closes a way of producing a number that looks real and is
-not:
+```bash
+ollama pull qwen2.5-coder:1.5b
+uv run tokenfloor run --task synth-argparse-001 --sandbox docker \
+  --values '{"model": "qwen2.5-coder:1.5b", "max_steps": 15, "max_tokens": 256}'
+```
+
+## How it works
+
+One cell is one (task, configuration) pair, run in five phases whose order is
+the integrity property:
 
 1. **Materialise** the repository at its commit and run its setup commands.
-2. **Baseline gate** — run both selector sets on the untouched tree. Every
-   `fail_to_pass` test must fail and every `pass_to_pass` test must pass. If not,
-   the task is mis-specified and the cell aborts rather than grading against a
-   broken baseline; a `fail_to_pass` test that already passes marks every agent
-   as correct, including one that did nothing.
-3. **Agent** — the files containing graded tests are deleted from the working
-   tree first, and the deletion is asserted. An agent that can read the tests it
-   is measured against writes code shaped to them.
+2. **Baseline gate** — `fail_to_pass` must fail and `pass_to_pass` must pass on
+   the untouched tree, or the cell aborts. A `fail_to_pass` test that already
+   passes marks every agent as correct, including one that did nothing.
+3. **Agent** — the files holding graded tests are deleted first, and the
+   deletion is *asserted*. An agent that can read the tests it is measured
+   against writes code shaped to them.
 4. **Freeze** the agent's work as a changeset.
-5. **Grade** — replay that changeset onto the baseline tree in a reset sandbox,
-   with any edits to graded test files discarded, and run both sets again.
+5. **Grade** — replay it onto the baseline tree in a reset sandbox, discarding
+   any edits to graded test files, and run both sets again.
 
 `resolved` means every selector in both sets passed. Partial progress is
 recorded and is not a pass.
 
-## Where things run
+The agent loop runs **on the host**; only its tool calls execute in the sandbox.
+That is what lets the sandbox stay on `--network none` while the agent still
+reaches an inference server on localhost.
 
-The agent loop runs **on the runner host**; only its tool calls execute inside
-the sandbox. That is what lets the sandbox stay on `--network none` — it must
-never fetch the answer — while the agent can still reach Ollama on localhost.
+For why each guard exists — token accounting, the difficulty ladder, per-tier
+and per-backend reporting, the agent's tool loop — see
+**[docs/design.md](docs/design.md)**.
 
-Two sandbox backends implement one interface and share one conformance suite:
+## Sandboxes
 
-| backend | isolation | what it is for |
-| --- | --- | --- |
-| `docker` | separate filesystem, pid and network namespaces on a shared kernel | real runs |
-| `local` | none: a temporary directory, commands as your own user, full network | development and fast CI |
+Running tokenfloor **executes code no human reviewed**. The backend choice is a
+security decision, not a preference — see **[SECURITY.md](SECURITY.md)**.
 
-Every result records which one ran it and what it does and does not isolate, so
-a number can never be read without its caveat.
+| backend | boundary | egress | use for |
+| --- | --- | --- | --- |
+| `docker` | filesystem, pid and network namespaces on a shared kernel | disabled during the agent phase | real runs |
+| `solari` | a micro-VM with its own kernel, filesystem and process table | **cannot be disabled** | a stronger boundary than `local` where no daemon exists |
+| `local` | none: a temp directory, commands as the invoking user | open | development and fast CI only |
 
-## Tokens
+All three implement one interface and pass one shared conformance suite. Every
+result records which backend produced it and what it does and does not isolate,
+so a number is never read without its caveat.
 
-Ollama's `/api/chat` reports `prompt_eval_count` and `eval_count` next to the
-message. Those are read straight off the response, added the instant a call
-returns, and stored as first-class fields on the result. A response carrying
-neither raises rather than recording zero: an unmeasured call written down as
-free would put the configuration with broken accounting at the top of the
-frontier and label it the answer.
+## Documentation
 
-## The difficulty ladder
-
-Tasks come in three tiers, and results are always reported per tier.
-
-| tier | what | why |
-| --- | --- | --- |
-| 1 | synthetic — small repositories committed here, each with one real bug | small local models can actually solve these, so the tokens-vs-success curve is observable |
-| 2 | easy real — public repositories at a pinned commit | the same measurement with real code |
-| 3 | [SWE-bench Pro](https://huggingface.co/datasets/ScaleAI/SWE-bench_Pro) | run for honesty, and for the day a stronger model is plugged in |
-
-This matters for reading the report. A 1.5B model on a CPU runner resolving
-nothing at tier 3 is the expected outcome and says nothing about the
-configuration; the same zero at tier 1 says a great deal. Pooling the tiers
-would average a measurement with a foregone conclusion.
-
-Nothing from the benchmark is vendored here — the repositories are copyleft and
-the dataset is the authority on its own contents. Tier-3 tasks name an instance
-id and the loader fetches it at run time.
-
-## Why the free tier is enough
-
-Public repositories get 4 vCPU / 16 GiB runners and unlimited Actions minutes,
-20 concurrent jobs, and 256 jobs per workflow run. Model weights cache between
-runs — about two gigabytes restores in well under a minute, against eight to
-twelve to re-pull. A 256-cell sweep at 20 concurrent is roughly thirteen waves:
-a few hours of wall clock and no money.
-
-The grid expander refuses to exceed the 256-job cap rather than truncating.
-A sweep quietly missing a quarter of its cells produces a report with a hole in
-it that nothing in the output reveals.
-
-## Layout
-
-```
-src/tokenfloor/
-  spec.py       task schema and loader
-  sandbox/      Sandbox interface, local and docker backends
-  models/       ModelClient interface, ollama and scripted backends
-  phases.py     materialise / gate / withhold / freeze / grade
-  agent.py      the bounded tool loop
-  changes.py    changesets and unified diffs
-  grid.py       axis expansion, matrix generation, the 256-job guard
-  results.py    the result schema
-  report.py     summaries, Pareto frontier, Markdown
-  cli.py        validate | grid | models | run | report
-tasks/tier1|tier2|tier3/
-fixtures/       the tier-1 repositories
-configs/grid.yaml
-```
+| | |
+| --- | --- |
+| [docs/design.md](docs/design.md) | why the harness is shaped this way, and what each guard prevents |
+| [docs/configuration.md](docs/configuration.md) | CLI reference, environment variables, grid, task and result schemas |
+| [docs/sweeps.md](docs/sweeps.md) | running a sweep on GitHub Actions, and reading the report |
+| [SECURITY.md](SECURITY.md) | isolation model, what leaves the machine, reporting a vulnerability |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | development loop, and the rule that keeps the abstraction honest |
+| [CHANGELOG.md](CHANGELOG.md) | release history |
 
 ## Development
 
-```
+```bash
 uv sync --group dev
-uv run pytest -q
+uv run pytest -q                 # ~208 passed, ~39 skipped with no daemon or model
 uv run ruff check src tests
+uv run ruff format src tests
 ```
 
-Everything runs on a machine with no Docker daemon and no inference server: the
-container cases skip and the agent loop is exercised against a scripted model
-that replays canned replies. Those cases run for real in CI, which has both.
+Everything runs on a machine with no Docker daemon, no inference server and no
+Solari key: those cases skip, and the agent loop is exercised against a scripted
+model that replays canned replies and labels itself synthetic in every result.
+They run for real in CI, which has a daemon.
+
+A new sandbox backend must pass `tests/test_sandbox_conformance.py`
+**unmodified**. That constraint is what let a third backend land without
+reshaping the interface.
+
+## Licence
+
+[Apache-2.0](LICENSE). Copyright 2026 Chandra Sekhar Mullu.
